@@ -1,4 +1,4 @@
-# Member 2 — Deterministic Merit Engine & Programme Ranker
+# Junaid — Deterministic Merit Engine & Programme Ranker
 
 ## Ground reality and formulas
 
