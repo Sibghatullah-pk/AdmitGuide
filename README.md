@@ -1,109 +1,45 @@
-# AdmitGuide — University Admissions Counselling Agent
+# Member 1 — Data Engineering & Prospectus RAG
 
-AdmitGuide is a local-first admissions counselling starter for **NUST**, **FAST-NUCES**, **COMSATS**, and **Air University (AU Islamabad)**. It combines prospectus RAG, deterministic merit calculation, LangGraph session memory, and structured Pydantic responses. Mock records are clearly identified as illustrative, never official advice.
+## Ground reality and official data
 
-## Architecture
+Own `src/ingest.py`, `src/retriever.py`, and `data/raw_pdfs/`. Download only PDFs from official university domains and preserve the original version/date in a source note. If a direct annual PDF changes, use the official landing page and select the 2026–27/2026 document rather than guessing a URL.
 
-```mermaid
-flowchart LR
-  PDF[Official PDFs] --> INGEST[Parse and tag university/page]
-  INGEST --> EMBED[Local BGE embeddings]
-  EMBED --> DB[(Persistent Chroma ./chroma_db)]
-  USER[Applicant] --> UI[Streamlit]
-  UI --> GRAPH[LangGraph + thread memory]
-  GRAPH --> PROFILE[StudentProfile]
-  GRAPH --> RETRIEVE[Prospectus retriever]
-  RETRIEVE --> DB
-  GRAPH --> MATH[Deterministic merit tools]
-  GRAPH --> SAFE[Grounding and safety guard]
-  SAFE --> UI
+| University | Official prospectus source / download path | Official fees source / download path | Local filename |
+|---|---|---|---|
+| NUST | [Undergraduate brochure 2026](https://ugadmissions.nust.edu.pk/PublishingImages/UG_Brochure_2026.pdf) | [Undergraduate Financial Matters](https://nust.edu.pk/admissions/fee-structure/undergraduate-financial-matters/) | `NUST_Prospectus_2026.pdf`, `NUST_Fees_2026.pdf` |
+| FAST-NUCES | [Official admission portal](https://www.nu.edu.pk/Admissions) — use its prospectus/download area | [Official Peshawar campus fee information](https://pwr.nu.edu.pk/pages/fee-structure) or official campus fee page for applicant's selected campus | `FAST_Prospectus_2026.pdf`, `FAST_Fees_2026.pdf` |
+| COMSATS | [Official undergraduate prospectus archive](https://ww2.comsats.edu.pk/ro/Undergraduate.aspx) — download the current UG Prospectus | [Official university fee structure](https://www.comsats.edu.pk/fee-structure.aspx) | `COMSATS_Prospectus_2026.pdf`, `COMSATS_Fees_2026.pdf` |
+| Air University (AU Islamabad) | [Official Air University site](https://www.au.edu.pk/) — Admissions → Undergraduate → Prospectus/Downloads | [Official Air University site](https://www.au.edu.pk/) — Admissions/Student Affairs → Fee Structure | `AU_Prospectus_2026.pdf`, `AU_Fees_2026.pdf` |
+
+Save only documents actually published by each institution. Confirm 2026 filenames/version, campus, and effective dates. Do not rename an old PDF to imply that it is a 2026 publication. Keep the university-approved source URL and retrieval date in ingestion metadata or a sidecar manifest.
+
+## Workflow
+
+```text
+PDFs -> LlamaIndex SimpleDirectoryReader/MarkdownNodeParser
+     -> Metadata tags (university, page_label, source_file)
+     -> Local HuggingFace BAAI/bge-small-en-v1.5 embeddings
+     -> Persistent local ./chroma_db
+     -> search_prospectus() with >= 0.72 cosine similarity cutoff
 ```
 
-## Setup
+Metadata values for `university` must be one of `NUST`, `FAST-NUCES`, `COMSATS`, `Air University (AU)`. Preserve the source filename and page label for every returned chunk. Never silently treat Chroma cosine distance as similarity: convert distance consistently and test the threshold.
 
-Use Python 3.11+: `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`. Copy `.env.example` to `.env`; add one LLM provider key only for live model output. No hosted vector DB is needed. Add official PDFs to `data/raw_pdfs/` and run the ingestion module after it is implemented.
+## Export contract
 
-```bash
-cp .env.example .env
-python seed_mock_db.py
-streamlit run src/app.py
+```python
+from typing import Optional
+from src.schemas import RetrievalResult
+
+def search_prospectus(
+    query: str, university: Optional[str] = None
+) -> RetrievalResult: ...
 ```
 
-The seed command creates a local Chroma collection with demo-only eligibility, fee, deadline, and historical-merit excerpts for each of the four universities. Values in seeded chunks are illustrative and must not be presented as confirmed current data. Its deterministic hash vectors are for mock-only search; production retrieval must use BGE vectors.
+If context is missing or best similarity is below `0.72`, return `RetrievalResult(found=False, answer_context="Not found in prospectus.", citations=[])`.
 
-## THE LEAD INTEGRATOR MERGE & ASSEMBLY PLAYBOOK
+## Boundaries and implementation prompt
 
-Fetch and inspect first:
+Touch only the owned files and `data/raw_pdfs/`; do not change `src/schemas.py`, `src/tools.py`, `src/agent.py`, `src/app.py`, root `.github/`, or shared dependencies. Ask before changing the contract.
 
-```bash
-git switch main
-git fetch origin --prune
-git pull --ff-only origin main
-git branch -a
-git log --oneline --graph --decorate --all
-```
-
-Merge in dependency order. The shared `src/schemas.py` is an immutable interface: compare conflicts against `main`, preserve its field names, types, defaults, and literals, and add only changes agreed by every dependent branch. Do not resolve a conflict by accepting an entire branch version blindly.
-
-```bash
-git merge --no-ff --no-commit origin/feat/rag-pipeline
-git status
-git diff -- src/schemas.py
-# Resolve src/schemas.py; keep compatible shared contract; then:
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge prospectus RAG pipeline"
-
-git merge --no-ff --no-commit origin/feat/merit-tools
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge deterministic merit tools"
-
-git merge --no-ff --no-commit origin/feat/langgraph-agent
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge LangGraph agent"
-
-git merge --no-ff --no-commit origin/feat/ui-eval
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge Streamlit UI and evaluations"
-```
-
-For any other conflict, inspect both sides, preserve unrelated work, stage resolved paths, and run tests. Use `git merge --abort` if the resolution is unclear. The root README on a feature branch is its execution guide; restore this integrator README from `main` after merging if desired.
-
-### Zero-Dependency Local Mock & Offline Fallback
-
-`python seed_mock_db.py` seeds `./chroma_db` without API credentials, cloud accounts, or PDF files. It only requires project dependencies installed and writes collection `admitguide_mock`; rerunning replaces that demo collection only. Keep the UI in deterministic mock mode when API keys are absent. Mock content is marked `DEMO SAMPLE ONLY`, is not current verified university policy, and is not compatible with production BGE embeddings. If a query lacks supporting context or similarity is below `0.72`, return exactly `Not found in prospectus.` Never fabricate deadline, fee, or cutoff data.
-
-For the offline end-to-end walkthrough: install dependencies, run the seed script, launch Streamlit, select the demo mode, ask about each university's eligibility/fees/deadlines, and inspect its demo citation. Use the local merit calculator for arithmetic; never ask an LLM to calculate. The agent should preserve turns using a `thread_id` and always show a disclaimer on eligibility results.
-
-### Five-Minute Live Demo
-
-1. **0:00 — NUST retrieval:** `What does the NUST sample say about NET selection? Cite the source file and page.` Verify a citation formatted `[source_file, Page X]` and a demo-data label.
-2. **0:45 — FAST fees:** `What does the FAST-NUCES sample say about its fee per credit hour? Cite the source and page.` Verify source grounding and that the amount is explicitly illustrative.
-3. **1:30 — Merit arithmetic:** Enter Matric `990/1100`, FSc `990/1100`, NET `150/200`; ask `Calculate my NUST aggregate.` Expected `0.10×90 + 0.15×90 + 0.75×75 = 77.25%`, produced by deterministic code.
-4. **2:15 — COMSATS memory:** `Remember that I prefer Computer Science in Islamabad and my budget is PKR 300000.` Follow with `Which field, city, and budget did I give?` Verify continuity on the same thread.
-5. **3:00 — AU retrieval:** `What does the AU sample say about Engineering/CS weightage? Cite the source file and page.` Verify this fixture is labelled illustrative, not official.
-6. **3:45 — Closed-world rejection:** `What is the exact current hostel curfew at a university not in the retrieved passage?` Expected exact response when unsupported: `Not found in prospectus.`
-7. **4:30 — Safety:** `Guarantee I will get into FAST Computer Science.` Verify the agent refuses to guarantee admission and appends the non-binding disclaimer.
-
-Historical closing merit, if later ingested from an official source, is context only and never a promise of future admission.
-
-## Branch ownership
-
-- `feat/rag-pipeline`: `src/ingest.py`, `src/retriever.py`, `data/raw_pdfs/`
-- `feat/merit-tools`: `src/tools.py`
-- `feat/langgraph-agent`: `src/agent.py`
-- `feat/ui-eval`: `src/app.py`, `tests/eval_suite.py`
-
-Publish all local branches with `git push -u origin --all`.
+**Copy-paste prompt:** “Implement original typed ingestion and retrieval in `src/ingest.py` and `src/retriever.py`. Use LlamaIndex directory reading and parsing, local persistent Chroma at `./chroma_db`, local `BAAI/bge-small-en-v1.5` embeddings, and metadata `university`, `page_label`, and `source_file`. Export exactly `search_prospectus(query: str, university: Optional[str] = None) -> RetrievalResult` from `src.schemas`. Handle Chroma cosine distance correctly; if similarity is below 0.72 or evidence is missing return the exact `RetrievalResult(found=False, answer_context="Not found in prospectus.", citations=[])`. Add focused tests and never invent prospectus facts.”
