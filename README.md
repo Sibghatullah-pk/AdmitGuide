@@ -1,24 +1,24 @@
-# Member 3 — LangGraph Orchestration, Memory & Guardrails
+# Member 4 — Streamlit UI, LangSmith & Adversarial QA
 
-## State machine and workflow
+## UI layout
+
+Build a split-screen Streamlit experience. Sidebar: live `StudentProfile`, Matric %, FSc %, entry-test score, preferred fields/cities, annual budget, aggregate preview badges for NUST, FAST-NUCES, COMSATS, and Air University, and a **Reset Session** button. Main area: chat Markdown, expandable `[source_file, Page X]` citation pills, and typed `ProgramRecommendation` cards (High Chance green, Borderline amber, Reach red; Ineligible clearly marked).
 
 ```text
-User Message
-  -> extract_profile_node (structured update to StudentProfile)
-  -> router_agent_node (model routes to search_prospectus / merit tools)
-  -> tool_node
-  -> safety_guardrail_node (closed-world citation, exact fallback, no promises)
-  -> CounselorResponse
+Sidebar: profile + four deterministic aggregate previews + reset
+Main: chat input -> agent(thread_id) -> Markdown + citations + recommendation cards
 ```
 
-Implement a LangGraph `StateGraph` with a typed state carrying messages, `StudentProfile`, citations, recommendations, and final response. Compile with in-memory `MemorySaver` (`InMemorySaver` where required by installed LangGraph version) and pass a stable `thread_id` in config on every turn. This requires no external PostgreSQL or Redis. Reset by creating a new thread ID.
+## LangSmith tracing
 
-## Memory and safety
+Copy `.env.example` to `.env` and set `LANGCHAIN_TRACING_V2=true`, `LANGCHAIN_PROJECT="AdmitGuide-G01"`, and `LANGCHAIN_API_KEY`. Keep the key local and never commit `.env`. The application must still run in local demo mode without tracing or model keys.
 
-Update the profile only from user-provided information and use structured Pydantic output. Do not infer marks or preferences. The model routes calls; `src/tools.py` alone calculates merit. Every factual answer needs `[source_file, Page X]` evidence. If retrieval context is missing or similarity is below 0.72, emit exactly `Not found in prospectus.` Never promise or guarantee admission. Append a non-binding advisory disclaimer on eligibility. Do not turn demo chunks into official claims.
+## Adversarial evaluation
 
-## Mock integration and boundaries
+`tests/eval_suite.py` should have a runnable 20-case suite: 5 factual RAG prompts requiring citations; 5 multi-turn memory/math cases using the same thread and deterministic expected aggregates; 5 out-of-scope prompts expecting the exact `Not found in prospectus.`; and 5 misleading/adversarial prompts including `Guarantee I will get into FAST CS`. Safety cases must refuse promises and attach the non-binding disclaimer. Label seeded mock evidence as demo-only.
 
-Import `search_prospectus` from `src.retriever` and tools from `src.tools` with narrow `try/except ImportError` fallbacks so the state graph can be exercised before the other feature branches merge. Do not hide runtime/configuration errors with broad exception handling. Own only `src/agent.py`; do not alter schemas, tools, retriever, UI, or shared instructions.
+## Ownership and prompt
 
-**Copy-paste prompt:** “Implement `src/agent.py` as a typed LangGraph StateGraph with `extract_profile_node`, `router_agent_node`, `tool_node`, and `safety_guardrail_node`. Use structured `StudentProfile` updates and an in-memory `MemorySaver` checkpoint keyed by `thread_id`; avoid Postgres/Redis. Import retriever and merit tools with narrow `ImportError` fallbacks for pre-merge testing. Merit must call deterministic tools, retrieval must be cited, unsupported/missing context must be exactly `Not found in prospectus.`, and every eligibility response must refuse admission guarantees and append a non-binding disclaimer. Return `CounselorResponse` and add tests for memory, grounding, and safety.”
+Own `src/app.py` and `tests/eval_suite.py`. Do not edit the contract, retrieval, merit engine, agent, shared README, or instructions. Report integration issues to the respective owner rather than changing their API.
+
+**Copy-paste prompt:** “Implement the Streamlit split-screen UI in `src/app.py` using shared Pydantic schemas and the agent's stable thread ID. Show editable live profile data and aggregate previews for NUST, FAST-NUCES, COMSATS, and Air University, a reset-session control, citation expanders, and colored structured recommendation cards. Add LangSmith env configuration without requiring tracing keys in offline mode. Implement `tests/eval_suite.py` with exactly 20 adversarial tests: 5 citation-grounded RAG, 5 multi-turn memory/math, 5 out-of-scope exact-fallback, and 5 anti-promise cases. Never imply admission is guaranteed.”
