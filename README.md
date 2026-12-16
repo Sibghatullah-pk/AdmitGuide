@@ -1,36 +1,24 @@
-# Member 2 — Deterministic Merit Engine & Programme Ranker
+# Member 3 — LangGraph Orchestration, Memory & Guardrails
 
-## Ground reality and formulas
-
-Own `src/tools.py` and its focused unit tests. Put formula weights in a small lookup registry and calculate only in Python. Obtain the most current formula from each official admissions prospectus; the following task formulas are the required implementation contract, not claims about future university policy.
-
-| University / test basis | Merit calculation |
-|---|---|
-| NUST (NET) | `10% Matric + 15% FSc + 75% NET`; if `fsc_part1_only=True`, use FSc Part-1 percentage |
-| FAST-NUCES (NU Test) | `10% Matric + 40% FSc + 50% NU Test`; also support the SAT basis option |
-| COMSATS (NTS NAT) | `10% Matric + 40% FSc + 50% NTS NAT` |
-| Air University (AU CBT / NAT) | Engineering/CS standard: `15% Matric + 35% FSc + 50% AU CBT`; support an FSc Part-1-awaited toggle by using available Part-1 marks and document that policy must be checked against the current official prospectus |
-| UET Lahore (ECAT) | Optional reference formula: `17% Matric + 50% FSc + 33% ECAT` |
-
-Validate denominators, missing marks, test-type compatibility, and impossible values. Return a clear validation error rather than quietly inventing missing scores. Never ask a language model to do arithmetic.
-
-## Workflow
+## State machine and workflow
 
 ```text
-StudentProfile -> calculate_merit(university, profile)
-               -> program records / cited historical cutoffs
-               -> rank_programmes(profile, candidate_programs)
-               -> sorted list[ProgramRecommendation]
+User Message
+  -> extract_profile_node (structured update to StudentProfile)
+  -> router_agent_node (model routes to search_prospectus / merit tools)
+  -> tool_node
+  -> safety_guardrail_node (closed-world citation, exact fallback, no promises)
+  -> CounselorResponse
 ```
 
-Historical cutoffs are evidence for comparison, never guarantees. `ProgramRecommendation.citation` must identify the source and page for any sourced cutoff or fee.
+Implement a LangGraph `StateGraph` with a typed state carrying messages, `StudentProfile`, citations, recommendations, and final response. Compile with in-memory `MemorySaver` (`InMemorySaver` where required by installed LangGraph version) and pass a stable `thread_id` in config on every turn. This requires no external PostgreSQL or Redis. Reset by creating a new thread ID.
 
-## Required exports
+## Memory and safety
 
-Create LangChain `@tool` exports named `calculate_merit_tool` and `recommend_programmes_tool`. Keep deterministic pure calculation helpers easy to unit test. The tool boundary must use the shared models from `src.schemas`.
+Update the profile only from user-provided information and use structured Pydantic output. Do not infer marks or preferences. The model routes calls; `src/tools.py` alone calculates merit. Every factual answer needs `[source_file, Page X]` evidence. If retrieval context is missing or similarity is below 0.72, emit exactly `Not found in prospectus.` Never promise or guarantee admission. Append a non-binding advisory disclaimer on eligibility. Do not turn demo chunks into official claims.
 
-## Boundaries and implementation prompt
+## Mock integration and boundaries
 
-Touch `src/tools.py` and tests owned for the merit engine. Do not change `src/schemas.py`, retrieval, agent orchestration, UI, or shared README.
+Import `search_prospectus` from `src.retriever` and tools from `src.tools` with narrow `try/except ImportError` fallbacks so the state graph can be exercised before the other feature branches merge. Do not hide runtime/configuration errors with broad exception handling. Own only `src/agent.py`; do not alter schemas, tools, retriever, UI, or shared instructions.
 
-**Copy-paste prompt:** “Build `src/tools.py` as an original deterministic merit module. Implement a typed formula registry for NUST NET 10/15/75; FAST NU 10/40/50 with SAT basis option; COMSATS NAT 10/40/50; AU CBT/NAT Engineering/CS 15/35/50 with the FSc Part-1-awaited behavior; and optional UET ECAT 17/50/33. Extract marks from `StudentProfile`, validate missing/invalid scores and totals, never use an LLM for math, and provide LangChain `@tool` exports named `calculate_merit_tool` and `recommend_programmes_tool` using the schemas. Add unit tests for formulas, Part-1 handling, missing values, invalid denominators, and rank ordering.”
+**Copy-paste prompt:** “Implement `src/agent.py` as a typed LangGraph StateGraph with `extract_profile_node`, `router_agent_node`, `tool_node`, and `safety_guardrail_node`. Use structured `StudentProfile` updates and an in-memory `MemorySaver` checkpoint keyed by `thread_id`; avoid Postgres/Redis. Import retriever and merit tools with narrow `ImportError` fallbacks for pre-merge testing. Merit must call deterministic tools, retrieval must be cited, unsupported/missing context must be exactly `Not found in prospectus.`, and every eligibility response must refuse admission guarantees and append a non-binding disclaimer. Return `CounselorResponse` and add tests for memory, grounding, and safety.”
