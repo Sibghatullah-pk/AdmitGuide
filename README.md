@@ -1,4 +1,4 @@
-# Member 1 — Data Engineering & Prospectus RAG
+# Mahnoor— Data Engineering & Prospectus RAG
 
 ## Ground reality and official data
 
