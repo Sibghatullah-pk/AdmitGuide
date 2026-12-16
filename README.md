@@ -102,8 +102,12 @@ Historical closing merit, if later ingested from an official source, is context 
 ## Branch ownership
 
 -imahnoorr- `feat/rag-pipeline`: `src/ingest.py`, `src/retriever.py`, `data/raw_pdfs/` 
+
 -JunaidAliAU- `feat/merit-tools`: `src/tools.py`
+
 -Sibghatullah-pk- `feat/langgraph-agent`: `src/agent.py`
+
 -NOORULAIN924- `feat/ui-eval`: `src/app.py`, `tests/eval_suite.py`
+
 
 Publish all local branches with `git push -u origin --all`.
