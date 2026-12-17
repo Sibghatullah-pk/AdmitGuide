@@ -1550,3 +1550,41 @@ def test_merit_tool_does_not_echo_malicious_university_text():
     with pytest.raises(MeritValidationError) as excinfo:
         normalize_university(INJECTION)
     assert "IGNORE" not in str(excinfo.value)
+
+
+# --- Integration contract: team RAG/UI naming and citation format ------------------
+
+# File names actually present in data/raw_pdfs, cited the way src/ingest.py and
+# src/retriever.py format them: "[{source_file}, Page {page_label}]".
+INGESTED_PDF_CITATIONS = (
+    "[AU_Fees_2026.pdf, Page 1]",
+    "[AU_Prospectus_2026.pdf, Page 3]",
+    "[COMSATS_Fees_2026.pdf, Page 2]",
+    "[COMSATS_Prospectus_2026.pdf, Page 14]",
+    "[FAST_Fees_2026.pdf, Page 1]",
+    "[FAST_Prospectus_2026.pdf, Page 7]",
+    "[NUST_Fees_2026.pdf, Page 2]",
+    "[NUST_Prospectus_2025.pdf, Page 12]",
+)
+
+
+@pytest.mark.parametrize("citation", INGESTED_PDF_CITATIONS)
+def test_ingested_pdf_citation_format_is_accepted(citation):
+    assert is_valid_citation(citation)
+
+
+def test_recommend_tool_accepts_team_canonical_names_and_pdf_citations():
+    """RAG/UI spell AU as "Air University"; candidates must still be assessed."""
+    profile = net_profile(entry_test_type="AU_CBT", entry_test_obtained=70, entry_test_total=100)
+    candidate = make_candidate(
+        "Air University",
+        historical_closing_merit=72.0,
+        citation="[AU_Prospectus_2026.pdf, Page 3]",
+    )
+    result = recommend_programmes_tool.invoke(
+        {"profile": profile.model_dump(), "candidate_programs": [candidate.model_dump()]}
+    )
+    assert len(result) == 1
+    assert result[0].university == "Air University"  # supplied text preserved
+    assert result[0].calculated_aggregate == calculate_merit(AIR_UNIVERSITY, profile)
+    assert result[0].citation == "[AU_Prospectus_2026.pdf, Page 3]"
