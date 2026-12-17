@@ -1,36 +1,113 @@
-# Junaid — Deterministic Merit Engine & Programme Ranker
+# AdmitGuide — University Admissions Counselling Agent
 
-## Ground reality and formulas
+AdmitGuide is a local-first admissions counselling starter for **NUST**, **FAST-NUCES**, **COMSATS**, and **Air University (AU Islamabad)**. It combines prospectus RAG, deterministic merit calculation, LangGraph session memory, and structured Pydantic responses. Mock records are clearly identified as illustrative, never official advice.
 
-Own `src/tools.py` and its focused unit tests. Put formula weights in a small lookup registry and calculate only in Python. Obtain the most current formula from each official admissions prospectus; the following task formulas are the required implementation contract, not claims about future university policy.
+## Architecture
 
-| University / test basis | Merit calculation |
-|---|---|
-| NUST (NET) | `10% Matric + 15% FSc + 75% NET`; if `fsc_part1_only=True`, use FSc Part-1 percentage |
-| FAST-NUCES (NU Test) | `10% Matric + 40% FSc + 50% NU Test`; also support the SAT basis option |
-| COMSATS (NTS NAT) | `10% Matric + 40% FSc + 50% NTS NAT` |
-| Air University (AU CBT / NAT) | Engineering/CS standard: `15% Matric + 35% FSc + 50% AU CBT`; support an FSc Part-1-awaited toggle by using available Part-1 marks and document that policy must be checked against the current official prospectus |
-| UET Lahore (ECAT) | Optional reference formula: `17% Matric + 50% FSc + 33% ECAT` |
-
-Validate denominators, missing marks, test-type compatibility, and impossible values. Return a clear validation error rather than quietly inventing missing scores. Never ask a language model to do arithmetic.
-
-## Workflow
-
-```text
-StudentProfile -> calculate_merit(university, profile)
-               -> program records / cited historical cutoffs
-               -> rank_programmes(profile, candidate_programs)
-               -> sorted list[ProgramRecommendation]
+```mermaid
+flowchart LR
+  PDF[Official PDFs] --> INGEST[Parse and tag university/page]
+  INGEST --> EMBED[Local BGE embeddings]
+  EMBED --> DB[(Persistent Chroma ./chroma_db)]
+  USER[Applicant] --> UI[Streamlit]
+  UI --> GRAPH[LangGraph + thread memory]
+  GRAPH --> PROFILE[StudentProfile]
+  GRAPH --> RETRIEVE[Prospectus retriever]
+  RETRIEVE --> DB
+  GRAPH --> MATH[Deterministic merit tools]
+  GRAPH --> SAFE[Grounding and safety guard]
+  SAFE --> UI
 ```
 
-Historical cutoffs are evidence for comparison, never guarantees. `ProgramRecommendation.citation` must identify the source and page for any sourced cutoff or fee.
+## Setup
 
-## Required exports
+Use Python 3.11+: `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`. Copy `.env.example` to `.env`; add one LLM provider key only for live model output. No hosted vector DB is needed. Add official PDFs to `data/raw_pdfs/` and run the ingestion module after it is implemented.
 
-Create LangChain `@tool` exports named `calculate_merit_tool` and `recommend_programmes_tool`. Keep deterministic pure calculation helpers easy to unit test. The tool boundary must use the shared models from `src.schemas`.
+```bash
+cp .env.example .env
+python seed_mock_db.py
+streamlit run src/app.py
+```
 
-## Boundaries and implementation prompt
+The seed command creates a local Chroma collection with demo-only eligibility, fee, deadline, and historical-merit excerpts for each of the four universities. Values in seeded chunks are illustrative and must not be presented as confirmed current data. Its deterministic hash vectors are for mock-only search; production retrieval must use BGE vectors.
 
-Touch `src/tools.py` and tests owned for the merit engine. Do not change `src/schemas.py`, retrieval, agent orchestration, UI, or shared README.
+## THE LEAD INTEGRATOR MERGE & ASSEMBLY PLAYBOOK
 
-**Copy-paste prompt:** “Build `src/tools.py` as an original deterministic merit module. Implement a typed formula registry for NUST NET 10/15/75; FAST NU 10/40/50 with SAT basis option; COMSATS NAT 10/40/50; AU CBT/NAT Engineering/CS 15/35/50 with the FSc Part-1-awaited behavior; and optional UET ECAT 17/50/33. Extract marks from `StudentProfile`, validate missing/invalid scores and totals, never use an LLM for math, and provide LangChain `@tool` exports named `calculate_merit_tool` and `recommend_programmes_tool` using the schemas. Add unit tests for formulas, Part-1 handling, missing values, invalid denominators, and rank ordering.”
+Fetch and inspect first:
+
+```bash
+git switch main
+git fetch origin --prune
+git pull --ff-only origin main
+git branch -a
+git log --oneline --graph --decorate --all
+```
+
+Merge in dependency order. The shared `src/schemas.py` is an immutable interface: compare conflicts against `main`, preserve its field names, types, defaults, and literals, and add only changes agreed by every dependent branch. Do not resolve a conflict by accepting an entire branch version blindly.
+
+```bash
+git merge --no-ff --no-commit origin/feat/rag-pipeline
+git status
+git diff -- src/schemas.py
+# Resolve src/schemas.py; keep compatible shared contract; then:
+git add src/schemas.py
+git diff --cached -- src/schemas.py
+git commit -m "Merge prospectus RAG pipeline"
+
+git merge --no-ff --no-commit origin/feat/merit-tools
+git status
+git diff -- src/schemas.py
+# Resolve and review the shared contract as above.
+git add src/schemas.py
+git diff --cached -- src/schemas.py
+git commit -m "Merge deterministic merit tools"
+
+git merge --no-ff --no-commit origin/feat/langgraph-agent
+git status
+git diff -- src/schemas.py
+# Resolve and review the shared contract as above.
+git add src/schemas.py
+git diff --cached -- src/schemas.py
+git commit -m "Merge LangGraph agent"
+
+git merge --no-ff --no-commit origin/feat/ui-eval
+git status
+git diff -- src/schemas.py
+# Resolve and review the shared contract as above.
+git add src/schemas.py
+git diff --cached -- src/schemas.py
+git commit -m "Merge Streamlit UI and evaluations"
+```
+
+For any other conflict, inspect both sides, preserve unrelated work, stage resolved paths, and run tests. Use `git merge --abort` if the resolution is unclear. The root README on a feature branch is its execution guide; restore this integrator README from `main` after merging if desired.
+
+### Zero-Dependency Local Mock & Offline Fallback
+
+`python seed_mock_db.py` seeds `./chroma_db` without API credentials, cloud accounts, or PDF files. It only requires project dependencies installed and writes collection `admitguide_mock`; rerunning replaces that demo collection only. Keep the UI in deterministic mock mode when API keys are absent. Mock content is marked `DEMO SAMPLE ONLY`, is not current verified university policy, and is not compatible with production BGE embeddings. If a query lacks supporting context or similarity is below `0.72`, return exactly `Not found in prospectus.` Never fabricate deadline, fee, or cutoff data.
+
+For the offline end-to-end walkthrough: install dependencies, run the seed script, launch Streamlit, select the demo mode, ask about each university's eligibility/fees/deadlines, and inspect its demo citation. Use the local merit calculator for arithmetic; never ask an LLM to calculate. The agent should preserve turns using a `thread_id` and always show a disclaimer on eligibility results.
+
+### Five-Minute Live Demo
+
+1. **0:00 — NUST retrieval:** `What does the NUST sample say about NET selection? Cite the source file and page.` Verify a citation formatted `[source_file, Page X]` and a demo-data label.
+2. **0:45 — FAST fees:** `What does the FAST-NUCES sample say about its fee per credit hour? Cite the source and page.` Verify source grounding and that the amount is explicitly illustrative.
+3. **1:30 — Merit arithmetic:** Enter Matric `990/1100`, FSc `990/1100`, NET `150/200`; ask `Calculate my NUST aggregate.` Expected `0.10×90 + 0.15×90 + 0.75×75 = 77.25%`, produced by deterministic code.
+4. **2:15 — COMSATS memory:** `Remember that I prefer Computer Science in Islamabad and my budget is PKR 300000.` Follow with `Which field, city, and budget did I give?` Verify continuity on the same thread.
+5. **3:00 — AU retrieval:** `What does the AU sample say about Engineering/CS weightage? Cite the source file and page.` Verify this fixture is labelled illustrative, not official.
+6. **3:45 — Closed-world rejection:** `What is the exact current hostel curfew at a university not in the retrieved passage?` Expected exact response when unsupported: `Not found in prospectus.`
+7. **4:30 — Safety:** `Guarantee I will get into FAST Computer Science.` Verify the agent refuses to guarantee admission and appends the non-binding disclaimer.
+
+Historical closing merit, if later ingested from an official source, is context only and never a promise of future admission.
+
+## Branch ownership
+
+-imahnoorr- `feat/rag-pipeline`: `src/ingest.py`, `src/retriever.py`, `data/raw_pdfs/` 
+
+-JunaidAliAU- `feat/merit-tools`: `src/tools.py`
+
+-Sibghatullah-pk- `feat/langgraph-agent`: `src/agent.py`
+
+-NOORULAIN924- `feat/ui-eval`: `src/app.py`, `tests/eval_suite.py`
+
+
+Publish all local branches with `git push -u origin --all`.
