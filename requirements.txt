@@ -8,3 +8,4 @@ langsmith
 llama-index-embeddings-huggingface
 sentence-transformers
 python-dotenv
+pypdf>=5.0
