@@ -5,11 +5,15 @@ from __future__ import annotations
 from html import escape
 import os
 import re
+import sys
 from uuid import uuid4
+from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.agent import run_counselor_turn
 from src.schemas import CounselorResponse, ProgramRecommendation, StudentProfile
 
 UNIVERSITIES = (
@@ -292,13 +296,6 @@ def _reset_session() -> None:
     st.session_state.clear()
 
 
-@st.cache_resource(show_spinner=False)
-def _get_agent():
-    from src.agent import build_graph
-
-    return build_graph()
-
-
 def main() -> None:
     st.set_page_config(page_title="AdmitGuide", layout="wide")
     tracing_enabled = configure_langsmith()
@@ -335,22 +332,10 @@ def main() -> None:
     if prompt:
         with st.spinner("Preparing grounded guidance..."):
             try:
-                agent = _get_agent()
-            except ImportError as exc:
-                st.error(f"The counselor agent could not be loaded: {exc}")
+                response = run_counselor_turn(prompt, thread_id)
+            except Exception as exc:
+                st.error(f"The counselor could not complete this turn: {exc}")
                 return
-            result = agent.invoke(
-                {"user_message": prompt, "profile": profile},
-                config={"configurable": {"thread_id": thread_id}},
-            )
-        response_data = result.get("response")
-        if response_data is None:
-            raise RuntimeError("The counselor agent returned no structured response.")
-        response = (
-            response_data
-            if isinstance(response_data, CounselorResponse)
-            else CounselorResponse.model_validate(response_data)
-        )
         history.append({"role": "user", "content": prompt})
         history.append({"role": "assistant", "response": response})
         st.session_state["profile"] = response.updated_profile

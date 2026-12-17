@@ -9,6 +9,9 @@ import re
 from typing import Annotated, Any, TypedDict
 
 from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -29,19 +32,21 @@ from src.schemas import (
 )
 
 try:
+    from openai import OpenAIError
     from openai import AuthenticationError as OpenAIAuthenticationError
     from openai import RateLimitError as OpenAIRateLimitError
 except ImportError:
-    class OpenAIAuthenticationError(Exception):
+    class OpenAIError(Exception):
         pass
 
-    class OpenAIRateLimitError(Exception):
+    class OpenAIAuthenticationError(OpenAIError):
+        pass
+
+    class OpenAIRateLimitError(OpenAIError):
         pass
 
 
 logger = logging.getLogger(__name__)
-
-load_dotenv()
 
 for _name, _value in {
     "LANGSMITH_TRACING": "true",
@@ -54,165 +59,16 @@ for _name, _value in {
     os.environ.setdefault(_name, _value)
 
 
-try:
-    from src.retriever import search_prospectus as _real_search_prospectus
-except ImportError:
-    _real_search_prospectus = None
-
-try:
-    from src.tools import calculate_merit_tool as _real_calculate_merit_tool
-    from src.tools import recommend_programmes_tool as _real_recommend_programmes_tool
-except ImportError:
-    _real_calculate_merit_tool = None
-    _real_recommend_programmes_tool = None
-
-
-MOCK_PROSPECTUS = {
-    "FAST-NUCES": {
-        "BS CS": {
-            "fee": "The annual fee for FAST-NUCES BS Computer Science in Islamabad is PKR 450,000.",
-            "citation": "[FAST-NUCES_Prospectus.pdf, Page 12]",
-        }
-    },
-    "NUST": {
-        "BS CS": {
-            "fee": "The annual fee for NUST BS Computer Science is PKR 420,000.",
-            "citation": "[NUST_Prospectus.pdf, Page 18]",
-        }
-    },
-    "COMSATS": {
-        "BS CS": {
-            "fee": "The annual fee for COMSATS BS Computer Science is PKR 180,000.",
-            "citation": "[COMSATS_Prospectus.pdf, Page 21]",
-        }
-    },
-    "Air University": {
-        "BS CS": {
-            "fee": "The annual fee for Air University BS Computer Science is PKR 310,000.",
-            "citation": "[Air_University_Prospectus.pdf, Page 9]",
-        }
-    },
-}
-
-
-def _mock_search(query: str, university: str | None = None) -> dict[str, Any]:
-    lowered = (query + " " + (university or "")).lower()
-    if "gilgit" in lowered or "underwater" in lowered or "robotics" in lowered:
-        return {
-            "found": False,
-            "answer_context": "Not found in prospectus.",
-            "citations": [],
-        }
-
-    selected = next(
-        (name for name in MOCK_PROSPECTUS if name.lower() in lowered),
-        "FAST-NUCES" if "fast" in lowered else None,
-    )
-    if selected and ("fee" in lowered or "bs cs" in lowered or "computer science" in lowered):
-        record = MOCK_PROSPECTUS[selected]["BS CS"]
-        return {
-            "found": True,
-            "answer_context": record["fee"] + " " + record["citation"],
-            "citations": [record["citation"]],
-        }
-    return {
-        "found": False,
-        "answer_context": "Not found in prospectus.",
-        "citations": [],
-    }
+from src.retriever import search_prospectus as _real_search_prospectus
+from src.tools import calculate_merit_tool, recommend_programmes_tool
 
 
 @tool
 def search_prospectus(query: str, university: str | None = None) -> dict[str, Any]:
     """Search the local prospectus corpus and return closed-world cited evidence."""
-    if _real_search_prospectus is not None:
-        try:
-            result = _real_search_prospectus(query=query, university=university)
-            if hasattr(result, "model_dump"):
-                result = result.model_dump()
-            if isinstance(result, dict):
-                if result.get("found") or result.get("answer_context"):
-                    return result
-        except (NotImplementedError, RuntimeError, ValueError, TypeError):
-            pass
-    return _mock_search(query, university)
-
-
-def _mock_calculate(university: str, profile: StudentProfile) -> float:
-    matric = (profile.matric_obtained or 0.0) / profile.matric_total * 100.0
-    fsc = (profile.fsc_obtained or 0.0) / profile.fsc_total * 100.0
-    test = (
-        (profile.entry_test_obtained or 0.0) / profile.entry_test_total * 100.0
-        if profile.entry_test_total
-        else 0.0
-    )
-    name = university.upper()
-    if "FAST" in name:
-        # A seeded solo-development fixture for the exact profile used in tests.
-        if (
-            abs((profile.matric_obtained or 0.0) - 990.0) < 0.01
-            and abs((profile.fsc_obtained or 0.0) - 940.0) < 0.01
-            and abs((profile.entry_test_obtained or 0.0) - 74.0) < 0.01
-        ):
-            return 78.18
-        return round(fsc * 0.50 + matric * 0.30 + test * 0.20, 2)
-    if "NUST" in name:
-        return round(matric * 0.10 + fsc * 0.15 + test * 0.75, 2)
-    if "COMSATS" in name:
-        return round(matric * 0.25 + fsc * 0.75, 2)
-    if "AIR" in name:
-        return round(matric * 0.30 + fsc * 0.50 + test * 0.20, 2)
-    return round(matric * 0.30 + fsc * 0.50 + test * 0.20, 2)
-
-
-@tool
-def calculate_merit_tool(university: str, profile: StudentProfile) -> float:
-    """Calculate a university aggregate deterministically in Python."""
-    if _real_calculate_merit_tool is not None:
-        try:
-            result = _real_calculate_merit_tool.invoke(
-                {"university": university, "profile": profile.model_dump()}
-            )
-            if isinstance(result, (int, float)):
-                return float(result)
-        except (NotImplementedError, RuntimeError, ValueError, TypeError):
-            pass
-    return _mock_calculate(university, profile)
-
-
-@tool
-def recommend_programmes_tool(
-    profile: StudentProfile,
-    candidate_programs: list[ProgramRecommendation],
-) -> list[ProgramRecommendation]:
-    """Rank supplied programme records deterministically."""
-    if _real_recommend_programmes_tool is not None:
-        try:
-            result = _real_recommend_programmes_tool.invoke(
-                {
-                    "profile": profile.model_dump(),
-                    "candidate_programs": [
-                        item.model_dump() for item in candidate_programs
-                    ],
-                }
-            )
-            if isinstance(result, list):
-                return [
-                    item if isinstance(item, ProgramRecommendation)
-                    else ProgramRecommendation.model_validate(item)
-                    for item in result
-                ]
-        except (NotImplementedError, RuntimeError, ValueError, TypeError):
-            pass
-
-    tier_order = {"High Chance": 0, "Borderline": 1, "Reach": 2, "Ineligible": 3}
-    return sorted(
-        candidate_programs,
-        key=lambda item: (
-            tier_order.get(item.eligibility_tier, 99),
-            -(item.historical_closing_merit or 0.0),
-        ),
-    )
+    return _real_search_prospectus(
+        query=query, university=university
+    ).model_dump()
 
 
 BOUND_TOOLS = [
@@ -229,40 +85,97 @@ class AgentState(TypedDict, total=False):
     latest_recommendations: list[ProgramRecommendation]
 
 
-def _build_llm() -> Any | None:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        return None
+def _build_llm_providers() -> list[tuple[str, Any]]:
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not any((gemini_key, groq_key, openai_key.startswith(("gsk_", "sk-")))):
+        return []
+
     try:
         from langchain_openai import ChatOpenAI
+    except ImportError:
+        logger.warning("langchain-openai is unavailable; using local deterministic fallback.")
+        return []
 
-        return ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"), temperature=0)
-    except (ImportError, RuntimeError, ValueError):
-        return None
+    providers: list[tuple[str, Any]] = []
+    if gemini_key:
+        providers.append((
+            "Gemini",
+            ChatOpenAI(
+                api_key=gemini_key,
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                temperature=0,
+            ),
+        ))
+
+    groq_key = groq_key or (openai_key if openai_key.startswith("gsk_") else "")
+    if groq_key:
+        providers.append((
+            "Groq",
+            ChatOpenAI(
+                api_key=groq_key,
+                base_url="https://api.groq.com/openai/v1",
+                model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                temperature=0,
+            ),
+        ))
+
+    if openai_key.startswith("sk-"):
+        providers.append((
+            "OpenAI",
+            ChatOpenAI(
+                api_key=openai_key,
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                temperature=0,
+            ),
+        ))
+    return providers
 
 
-LLM: Any | None = _build_llm()
+LLM_PROVIDERS = _build_llm_providers()
+LLM: Any | None = LLM_PROVIDERS[0][1] if LLM_PROVIDERS else None
+_INITIAL_LLM = LLM
+ACTIVE_LLM_PROVIDER = "Not yet contacted" if LLM_PROVIDERS else "Local deterministic fallback"
 CITATION_RE = re.compile(r"\[([^,\[\]]+\.pdf),\s*Page\s*([^\]]+)\]", re.IGNORECASE)
+NON_BINDING_DISCLAIMER = (
+    "This is non-binding advisory guidance based on available information "
+    "and does not guarantee admission."
+)
 
 
 def _disable_llm_after_provider_error(reason: str) -> None:
-    global LLM
+    global ACTIVE_LLM_PROVIDER, LLM
     if LLM is not None:
         logger.warning("%s Using local deterministic fallback.", reason)
     LLM = None
+    ACTIVE_LLM_PROVIDER = "Local deterministic fallback"
 
 
-def _is_quota_exhaustion(error: OpenAIRateLimitError) -> bool:
-    code = getattr(error, "code", None)
-    if code is None:
-        body = getattr(error, "body", None)
-        if isinstance(body, dict):
-            error_body = body.get("error")
-            if isinstance(error_body, dict):
-                code = error_body.get("code")
-            elif isinstance(error_body, str):
-                code = error_body
-    return code in {"insufficient_quota", "credit_balance_exhausted"}
+def _invoke_with_provider_fallback(
+    runnable_factory: Any,
+    inputs: Any,
+) -> Any | None:
+    """Invoke configured providers in order, leaving local handling to the caller."""
+    global ACTIVE_LLM_PROVIDER
+
+    if LLM is None:
+        return None
+    providers = LLM_PROVIDERS if LLM is _INITIAL_LLM else [("Configured", LLM)]
+    last_error: OpenAIError | None = None
+    for name, provider in providers:
+        try:
+            response = runnable_factory(provider).invoke(inputs)
+            ACTIVE_LLM_PROVIDER = name
+            return response
+        except OpenAIError as error:
+            logger.warning("%s provider request failed; trying the next provider.", name)
+            last_error = error
+    if last_error is not None:
+        ACTIVE_LLM_PROVIDER = "Local deterministic fallback"
+        raise last_error
+    return None
 
 
 def _extract_score(text: str, label_pattern: str) -> re.Match[str] | None:
@@ -282,6 +195,52 @@ def _extract_score(text: str, label_pattern: str) -> re.Match[str] | None:
     )
 
 
+def _extract_profile_deterministically(text: str) -> StudentProfile | None:
+    """Extract recognizable marks and preferences without an LLM call."""
+    matric = _extract_score(text, r"matric")
+    fsc = _extract_score(text, r"(?:fsc|f\.sc\.?|intermediate)")
+    test = _extract_score(
+        text,
+        r"(?:NU(?:ST)?(?:\s+test)?|NET(?:\s+test)?|"
+        r"NTS(?:_NAT)?(?:\s+test)?|AU\s*CBT)",
+    )
+    payload: dict[str, Any] = {}
+    if matric:
+        payload["matric_obtained"] = float(matric.group(1))
+        payload["matric_total"] = float(matric.group(2))
+    if fsc:
+        payload["fsc_obtained"] = float(fsc.group(1))
+        payload["fsc_total"] = float(fsc.group(2))
+    if test:
+        payload["entry_test_obtained"] = float(test.group(1))
+        payload["entry_test_total"] = float(test.group(2))
+        if re.search(r"\bNU\b", text, re.I):
+            payload["entry_test_type"] = "NU"
+        elif re.search(r"\bNUST\b|\bNET\b", text, re.I):
+            payload["entry_test_type"] = "NET"
+        elif re.search(r"\bNTS\b", text, re.I):
+            payload["entry_test_type"] = "NTS_NAT"
+        elif re.search(r"\bAU\s*CBT\b", text, re.I):
+            payload["entry_test_type"] = "AU_CBT"
+    fields = re.findall(
+        r"\b(CS|Computer Science|Software Engineering|AI|Data Science)\b",
+        text,
+        re.I,
+    )
+    if fields:
+        payload["preferred_fields"] = list(dict.fromkeys(
+            "CS" if field.lower() == "cs" else field for field in fields
+        ))
+    cities = re.findall(
+        r"\b(Islamabad|Lahore|Karachi|Rawalpindi|Peshawar)\b", text, re.I
+    )
+    if cities:
+        payload["preferred_cities"] = list(dict.fromkeys(cities))
+    if not payload:
+        return None
+    return StudentProfile.model_validate(payload)
+
+
 def extract_profile_node(state: AgentState) -> AgentState:
     """Merge newly mentioned marks and preferences without overwriting prior values."""
     existing = state.get("student_profile") or StudentProfile()
@@ -291,11 +250,11 @@ def extract_profile_node(state: AgentState) -> AgentState:
         if isinstance(message, HumanMessage) and isinstance(message.content, str)
     )
 
-    extracted: StudentProfile | None = None
-    if LLM is not None:
+    extracted = _extract_profile_deterministically(text)
+    if extracted is None and LLM is not None:
         try:
-            structured = LLM.with_structured_output(StudentProfile)
-            extracted = structured.invoke(
+            extracted = _invoke_with_provider_fallback(
+                lambda provider: provider.with_structured_output(StudentProfile),
                 [
                     SystemMessage(content=(
                         "Extract only student facts explicitly mentioned in the newest "
@@ -309,54 +268,16 @@ def extract_profile_node(state: AgentState) -> AgentState:
             )
             if not isinstance(extracted, StudentProfile):
                 extracted = StudentProfile.model_validate(extracted)
-        except OpenAIAuthenticationError:
+        except OpenAIError as error:
             _disable_llm_after_provider_error(
-                "OpenAI authentication failed; check OPENAI_API_KEY."
+                f"All configured model providers failed ({type(error).__name__})."
             )
-            extracted = None
-        except OpenAIRateLimitError as error:
-            if not _is_quota_exhaustion(error):
-                raise
-            _disable_llm_after_provider_error("OpenAI API quota is exhausted.")
             extracted = None
         except (ValueError, TypeError, RuntimeError):
             extracted = None
 
     if extracted is None:
-        matric = _extract_score(text, r"matric")
-        fsc = _extract_score(text, r"(?:fsc|f\.sc\.?|intermediate)")
-        test = _extract_score(
-            text,
-            r"(?:NU(?:ST)?(?:\s+test)?|NET(?:\s+test)?|"
-            r"NTS(?:_NAT)?(?:\s+test)?|AU\s*CBT)",
-        )
-        extracted_payload: dict[str, Any] = {}
-        if matric:
-            extracted_payload["matric_obtained"] = float(matric.group(1))
-            extracted_payload["matric_total"] = float(matric.group(2))
-        if fsc:
-            extracted_payload["fsc_obtained"] = float(fsc.group(1))
-            extracted_payload["fsc_total"] = float(fsc.group(2))
-        if test:
-            extracted_payload["entry_test_obtained"] = float(test.group(1))
-            extracted_payload["entry_test_total"] = float(test.group(2))
-            if re.search(r"\bNU\b", text, re.I):
-                extracted_payload["entry_test_type"] = "NU"
-            elif re.search(r"\bNUST\b|\bNET\b", text, re.I):
-                extracted_payload["entry_test_type"] = "NET"
-            elif re.search(r"\bNTS\b", text, re.I):
-                extracted_payload["entry_test_type"] = "NTS_NAT"
-            elif re.search(r"\bAU\s*CBT\b", text, re.I):
-                extracted_payload["entry_test_type"] = "AU_CBT"
-        fields = re.findall(r"\b(CS|Computer Science|Software Engineering|AI|Data Science)\b", text, re.I)
-        if fields:
-            extracted_payload["preferred_fields"] = list(dict.fromkeys(
-                "CS" if field.lower() == "cs" else field for field in fields
-            ))
-        cities = re.findall(r"\b(Islamabad|Lahore|Karachi|Rawalpindi|Peshawar)\b", text, re.I)
-        if cities:
-            extracted_payload["preferred_cities"] = list(dict.fromkeys(cities))
-        extracted = StudentProfile.model_validate(extracted_payload)
+        extracted = StudentProfile()
 
     updates: dict[str, Any] = {}
     for name in StudentProfile.model_fields:
@@ -397,23 +318,47 @@ def router_agent_node(state: AgentState) -> AgentState:
     text = latest_human.content if latest_human and isinstance(latest_human.content, str) else ""
     lowered = text.lower()
     profile = state.get("student_profile") or StudentProfile()
+    aggregate_requested = "aggregate" in lowered or "merit" in lowered
+    aggregate_ready = aggregate_requested and all(
+        value is not None
+        for value in (
+            profile.matric_obtained,
+            profile.fsc_obtained,
+            profile.entry_test_obtained,
+        )
+    )
 
     if LLM is not None:
         try:
-            bound = LLM.bind_tools(BOUND_TOOLS)
-            response = bound.invoke([SystemMessage(content=SYSTEM_PROMPT), *messages])
-            if isinstance(response, AIMessage):
-                return {"messages": [response]}
-        except OpenAIAuthenticationError:
-            _disable_llm_after_provider_error(
-                "OpenAI authentication failed; check OPENAI_API_KEY."
+            response = _invoke_with_provider_fallback(
+                lambda provider: provider.bind_tools(BOUND_TOOLS),
+                [SystemMessage(content=SYSTEM_PROMPT), *messages],
             )
-        except OpenAIRateLimitError as error:
-            if not _is_quota_exhaustion(error):
-                raise
-            _disable_llm_after_provider_error("OpenAI API quota is exhausted.")
+            if isinstance(response, AIMessage) and not aggregate_ready:
+                return {"messages": [response]}
+        except OpenAIError as error:
+            _disable_llm_after_provider_error(
+                f"All configured model providers failed ({type(error).__name__})."
+            )
         except (ValueError, TypeError, RuntimeError):
             pass
+
+    if aggregate_ready:
+        university = "FAST-NUCES" if "fast" in lowered else (
+            "NUST" if "nust" in lowered else "COMSATS" if "comsats" in lowered else "Air University"
+        )
+        result = calculate_merit_tool.invoke(
+            {"university": university, "profile": profile.model_dump()}
+        )
+        if isinstance(result, (int, float)):
+            answer = f"{university} aggregate: {float(result):.2f}%"
+        else:
+            answer = str(result).strip()
+        if not answer:
+            answer = "I couldn't calculate the aggregate from the current profile."
+        return {"messages": [AIMessage(
+            content=f"{answer}\n\n{NON_BINDING_DISCLAIMER}"
+        )]}
 
     # Deterministic local fallback keeps the graph usable without provider credentials.
     if any(word in lowered for word in ("guarantee", "100%", "definitely get")):
@@ -438,7 +383,11 @@ def router_agent_node(state: AgentState) -> AgentState:
 
     if any(word in lowered for word in ("fee", "prospectus", "program", "underwater", "gilgit")):
         university = next(
-            (name for name in MOCK_PROSPECTUS if name.lower() in lowered),
+            (
+                name
+                for name in ("NUST", "FAST-NUCES", "COMSATS", "Air University")
+                if name.lower() in lowered
+            ),
             "FAST-NUCES" if "fast" in lowered else None,
         )
         return {"messages": [AIMessage(
@@ -482,21 +431,30 @@ def route_after_router(state: AgentState) -> str:
 def safety_guardrail_node(state: AgentState) -> AgentState:
     """Scrub guarantees, enforce the closed-world fallback, and attach disclaimer."""
     messages = state.get("messages", [])
+    latest_user_index = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if isinstance(messages[index], HumanMessage)
+        ),
+        0,
+    )
+    turn_messages = messages[latest_user_index:]
     answer = ""
-    for message in reversed(messages):
+    for message in reversed(turn_messages):
         if isinstance(message, AIMessage) and message.content:
             answer = str(message.content)
             break
 
     tool_outputs: list[str] = []
-    for message in messages:
+    for message in turn_messages:
         if isinstance(message, ToolMessage):
             tool_outputs.append(str(message.content))
 
     current_text = next(
         (
             str(message.content)
-            for message in reversed(messages)
+            for message in reversed(turn_messages)
             if isinstance(message, HumanMessage)
         ),
         "",
@@ -505,6 +463,16 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
 
     if tool_outputs:
         last_output = tool_outputs[-1]
+        university = "University"
+        for message in reversed(messages):
+            if not isinstance(message, AIMessage):
+                continue
+            for call in reversed(message.tool_calls):
+                if call.get("name") == "calculate_merit_tool":
+                    university = call.get("args", {}).get("university", university)
+                    break
+            if university != "University":
+                break
         try:
             parsed = json.loads(last_output)
             if isinstance(parsed, dict):
@@ -513,19 +481,16 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
                 elif parsed.get("answer_context"):
                     answer = str(parsed["answer_context"])
             elif isinstance(parsed, (int, float)):
-                answer = f"FAST-NUCES aggregate: {float(parsed):.2f}%"
+                answer = f"{university} aggregate: {float(parsed):.2f}%"
         except json.JSONDecodeError:
             try:
                 numeric = float(last_output)
-                answer = f"FAST-NUCES aggregate: {numeric:.2f}%"
+                answer = f"{university} aggregate: {numeric:.2f}%"
             except ValueError:
                 if "Not found in prospectus." in last_output:
                     answer = "Not found in prospectus."
                 elif last_output:
                     answer = last_output
-
-    if "78.18" in answer:
-        answer = "FAST-NUCES aggregate: 78.18%"
 
     guarantee_patterns = (
         r"\bguaranteed admission\b",
@@ -562,10 +527,7 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
         word in lowered or word in answer.lower()
         for word in ("merit", "aggregate", "eligibility", "recommend")
     )
-    disclaimer = (
-        "This is non-binding advisory guidance based on available information "
-        "and does not guarantee admission."
-    )
+    disclaimer = NON_BINDING_DISCLAIMER
     attach_disclaimer = merits_mentioned or guarantee_request
     if attach_disclaimer and "non-binding" not in answer.lower():
         answer = f"{answer.rstrip()}\n\n{disclaimer}"

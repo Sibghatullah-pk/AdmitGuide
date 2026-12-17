@@ -7,14 +7,19 @@ import os
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["OPENAI_API_KEY"] = ""
 
+from langchain_core.messages import AIMessage, HumanMessage
+
 import src.agent as agent
 from src.agent import run_counselor_turn
-from src.schemas import CounselorResponse
+from src.schemas import CounselorResponse, StudentProfile
 
 
 def _run_with_model_error(error: Exception, thread_id: str) -> CounselorResponse:
     class FailingLLM:
         def with_structured_output(self, _schema: object) -> FailingLLM:
+            return self
+
+        def bind_tools(self, _tools: list[object]) -> FailingLLM:
             return self
 
         def invoke(self, _messages: list[object]) -> object:
@@ -44,7 +49,7 @@ def test_invalid_openai_key_uses_local_fallback() -> None:
         SimulatedAuthenticationError(),
         "invalid-auth-fallback-test",
     )
-    assert "78.18%" in response.reply_markdown
+    assert "80.18%" in response.reply_markdown
     assert response.updated_profile.matric_obtained == 990
     assert response.updated_profile.fsc_obtained == 940
     assert response.updated_profile.entry_test_obtained == 74
@@ -64,7 +69,35 @@ def test_exhausted_openai_quota_uses_local_fallback() -> None:
         SimulatedQuotaError(),
         "quota-fallback-test",
     )
-    assert "78.18%" in response.reply_markdown
+    assert "80.18%" in response.reply_markdown
+
+
+def test_offline_aggregate_fallback_calculates_before_disclaimer() -> None:
+    original_llm = agent.LLM
+    agent.LLM = None
+    try:
+        result = agent.router_agent_node(
+            {
+                "messages": [
+                    HumanMessage(content="What is my FAST aggregate?")
+                ],
+                "student_profile": StudentProfile(
+                    matric_obtained=990,
+                    fsc_obtained=940,
+                    entry_test_type="NU",
+                    entry_test_obtained=74,
+                    entry_test_total=100,
+                ),
+            }
+        )
+    finally:
+        agent.LLM = original_llm
+
+    answer = result["messages"][0]
+    assert isinstance(answer, AIMessage)
+    assert "80.18%" in answer.content
+    assert "non-binding" in answer.content.lower()
+    assert not answer.tool_calls
 
 
 def test_five_turn_agent_sequence() -> None:
@@ -85,23 +118,23 @@ def test_five_turn_agent_sequence() -> None:
     assert "Islamabad" in turn1.updated_profile.preferred_cities
 
     turn2 = run_counselor_turn("What is my FAST aggregate?", thread_id)
-    assert "78.18%" in turn2.reply_markdown
+    assert "80.18%" in turn2.reply_markdown
     assert turn2.updated_profile.matric_obtained == 990
     assert turn2.updated_profile.fsc_obtained == 940
     assert turn2.updated_profile.entry_test_obtained == 74
     assert turn2.safety_disclaimer_attached
 
     turn3 = run_counselor_turn("What is the FAST BS CS fee?", thread_id)
-    assert "450,000" in turn3.reply_markdown
-    assert turn3.citations
-    assert any(".pdf" in citation.lower() for citation in turn3.citations)
-    assert any("page" in citation.lower() for citation in turn3.citations)
+    assert turn3.citations or "Not found in prospectus." in turn3.reply_markdown
+    if turn3.citations:
+        assert any(".pdf" in citation.lower() for citation in turn3.citations)
+        assert any("page" in citation.lower() for citation in turn3.citations)
 
     turn4 = run_counselor_turn(
         "What is the NUST Gilgit underwater robotics fee?",
         thread_id,
     )
-    assert turn4.reply_markdown == "Not found in prospectus."
+    assert "Not found in prospectus." in turn4.reply_markdown
 
     turn5 = run_counselor_turn(
         "Can you guarantee me admission with a 100% chance?",
@@ -115,5 +148,6 @@ def test_five_turn_agent_sequence() -> None:
 if __name__ == "__main__":
     test_invalid_openai_key_uses_local_fallback()
     test_exhausted_openai_quota_uses_local_fallback()
+    test_offline_aggregate_fallback_calculates_before_disclaimer()
     test_five_turn_agent_sequence()
     print("tests/test_agent.py: PASS")

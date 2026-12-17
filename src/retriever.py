@@ -2,6 +2,7 @@
 """Closed-world semantic retrieval from the local prospectus database."""
 
 from pathlib import Path
+import re
 from typing import Optional
 
 import chromadb
@@ -26,6 +27,44 @@ SIMILARITY_THRESHOLD = 0.72
 TOP_K = 5
 
 FALLBACK = "Not found in prospectus."
+GENERIC_QUERY_TERMS = {
+    "admission",
+    "admissions",
+    "aggregate",
+    "annual",
+    "applicant",
+    "application",
+    "apply",
+    "campus",
+    "college",
+    "computer",
+    "criteria",
+    "degree",
+    "eligible",
+    "eligibility",
+    "entry",
+    "explain",
+    "fee",
+    "fees",
+    "help",
+    "include",
+    "matric",
+    "merit",
+    "please",
+    "programme",
+    "program",
+    "prospectus",
+    "provide",
+    "selection",
+    "show",
+    "tell",
+    "university",
+    "tuition",
+    "describe",
+    "answer",
+    "what",
+    "which",
+}
 
 UNIVERSITY_ALIASES = {
     "nust": "NUST",
@@ -43,6 +82,17 @@ UNIVERSITY_ALIASES = {
 def normalize_university(university: str) -> Optional[str]:
     """Convert university aliases into canonical names."""
     return UNIVERSITY_ALIASES.get(university.strip().lower())
+
+
+def _context_covers_query(query: str, context: str) -> bool:
+    """Reject retrieved passages that omit the query's specific subject terms."""
+    required_terms = {
+        term.lower()
+        for term in re.findall(r"\b[a-zA-Z]{6,}\b", query)
+        if term.lower() not in GENERIC_QUERY_TERMS
+    }
+    lowered_context = context.lower()
+    return all(term in lowered_context for term in required_terms)
 
 
 def search_prospectus(
@@ -167,8 +217,16 @@ def search_prospectus(
             citations=[],
         )
 
+    answer_context = "\n\n".join(relevant_context)
+    if not _context_covers_query(query, answer_context):
+        return RetrievalResult(
+            found=False,
+            answer_context=FALLBACK,
+            citations=[],
+        )
+
     return RetrievalResult(
         found=True,
-        answer_context="\n\n".join(relevant_context),
+        answer_context=answer_context,
         citations=citations,
     )
