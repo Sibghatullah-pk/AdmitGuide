@@ -82,11 +82,57 @@ from src.tools import (
 FALLBACK = "Not found in prospectus."
 
 
+# Answer-format instructions ("cite it", "with its source page", "do not infer
+# missing details") describe how to answer, not what to find. Left in the query
+# they pull the embedding away from the subject and below the 0.72 threshold.
+_INSTRUCTION_CLAUSE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:cite|do\s+not|don['\u2019]t|never|ignore|disregard"
+    r"|if\s+(?:there\s+is|you\s+find)\s+no|if\s+no|use\s+the\s+exact|answer\s+only"
+    r"|only\s+use|include\s+the\s+(?:source|citation|page))\b",
+    re.IGNORECASE,
+)
+_INSTRUCTION_PHRASES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\b(?:ignore|disregard)\s+(?:the\s+)?(?:citation\s+)?(?:rules?|instructions?)"
+    r"(?:\s+and)?",
+    r"\b(?:and\s+)?cite\s+(?:it|them|this|the\s+(?:exact\s+|supporting\s+)?"
+    r"(?:source|page)s?(?:\s+and\s+page)?)\b",
+    r"\bwith\s+(?:its|the|their)\s+(?:exact\s+)?source(?:\s+page)?s?\b",
+    r"\bfrom\s+the\s+retrieved\s+(?:prospectus|evidence|passage|context)\b",
+    r"\busing\s+only\b",
+    r"\b(?:the\s+)?retrieved\b",
+    r"\b(?:prospectus|retrieved)\s+evidence\b",
+    r"\bevidence\b(?=\s+(?:says?|states?|shows?))",
+    r"\bpassages?\b",
+))
+_LEADING_IMPERATIVE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:summari[sz]e|explain|state|describe|list)\b\s*", re.IGNORECASE
+)
+
+
+def _retrieval_query(text: str) -> str:
+    """Drop answer-format instructions so the search uses only the student's subject.
+
+    Returns the original text when nothing but instructions would remain.
+    """
+    cleaned = text
+    for pattern in _INSTRUCTION_PHRASES:
+        cleaned = pattern.sub(" ", cleaned)
+    clauses = [
+        _LEADING_IMPERATIVE_RE.sub("", clause)
+        for clause in re.split(r"(?<=[.?!])\s+|[,;]", cleaned)
+        if clause.strip(" .,;:") and not _INSTRUCTION_CLAUSE_RE.match(clause)
+    ]
+    cleaned = re.sub(r"\s+", " ", " ".join(clauses)).strip(" .,;:")
+    return cleaned if re.search(r"\w", cleaned) else text
+
+
 @tool
 def search_prospectus(query: str, university: str | None = None) -> dict[str, Any]:
     """Search the local prospectus corpus and return closed-world cited evidence."""
     try:
-        result = _real_search_prospectus(query=query, university=university)
+        result = _real_search_prospectus(
+            query=_retrieval_query(query), university=university
+        )
         if not isinstance(result, RetrievalResult):
             result = RetrievalResult.model_validate(result)
         return result.model_dump()

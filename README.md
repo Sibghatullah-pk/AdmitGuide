@@ -21,15 +21,15 @@ flowchart LR
 
 ## Setup
 
-Use Python 3.11+: `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`. Copy `.env.example` to `.env`; add one LLM provider key only for live model output. No hosted vector DB is needed. Add official PDFs to `data/raw_pdfs/` and run the ingestion module after it is implemented.
+Use Python 3.11+: `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`. Copy `.env.example` to `.env`; add one LLM provider key only for live model output. No hosted vector DB is needed. The official PDFs are in `data/raw_pdfs/`; build the local index from them with `python -m src.ingest`.
 
 ```bash
 cp .env.example .env
-python seed_mock_db.py
+python -m src.ingest
 streamlit run src/app.py
 ```
 
-The seed command creates a local Chroma collection with demo-only eligibility, fee, deadline, and historical-merit excerpts for each of the four universities. Values in seeded chunks are illustrative and must not be presented as confirmed current data. Its deterministic hash vectors are for mock-only search; production retrieval must use BGE vectors.
+The first ingestion downloads the `BAAI/bge-small-en-v1.5` embedding model (about 130 MB). Set `HF_HOME` (for example `HF_HOME=D:\hf_cache` in `.env`) to choose where it is stored; without it LlamaIndex uses its own cache folder on the system drive. Ingestion builds a staging collection and replaces `admitguide_prospectus` only after every chunk is embedded, so rerunning it never duplicates records and a failed run keeps the previous index. Retrieval accepts a passage only when its cosine similarity is at least `0.72`.
 
 ## THE LEAD INTEGRATOR MERGE & ASSEMBLY PLAYBOOK
 

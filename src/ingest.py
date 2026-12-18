@@ -12,9 +12,12 @@ from llama_index.core.node_parser import SentenceSplitter
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
+from src.retriever import model_cache_dir
+
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 COLLECTION_NAME = "admitguide_prospectus"
+STAGING_COLLECTION_NAME = f"{COLLECTION_NAME}__staging"
 
 UNIVERSITIES = {
     "NUST": ["nust"],
@@ -114,14 +117,16 @@ def ingest_pdf_directory(
         path=str(persist_dir)
     )
 
-    # Rebuild only our own prospectus collection.
+    # Build into a staging collection first. The live collection is replaced only
+    # after every chunk is embedded, so a failed run (for example a missing model)
+    # leaves the previous index intact, and a rerun never duplicates records.
     try:
-        client.delete_collection(COLLECTION_NAME)
+        client.delete_collection(STAGING_COLLECTION_NAME)
     except Exception:
         pass
 
     collection = client.create_collection(
-        name=COLLECTION_NAME,
+        name=STAGING_COLLECTION_NAME,
         metadata={"hnsw:space": "cosine"},
     )
 
@@ -136,14 +141,29 @@ def ingest_pdf_directory(
     embedding_model = HuggingFaceEmbedding(
         model_name=EMBED_MODEL,
         device="cpu",
+        cache_folder=model_cache_dir(),
     )
 
-    VectorStoreIndex(
-        nodes,
-        storage_context=storage_context,
-        embed_model=embedding_model,
-        show_progress=True,
-    )
+    try:
+        VectorStoreIndex(
+            nodes,
+            storage_context=storage_context,
+            embed_model=embedding_model,
+            show_progress=True,
+        )
+        if collection.count() != len(nodes):
+            raise RuntimeError(
+                f"Indexed {collection.count()} records for {len(nodes)} chunks."
+            )
+    except Exception:
+        client.delete_collection(STAGING_COLLECTION_NAME)
+        raise
+
+    try:
+        client.delete_collection(COLLECTION_NAME)
+    except Exception:
+        pass
+    collection.modify(name=COLLECTION_NAME)
 
     print(f"\nPDF files processed: {len(pdf_files)}")
     print(f"Pages extracted: {len(documents)}")
@@ -154,4 +174,7 @@ def ingest_pdf_directory(
 
 
 if __name__ == "__main__":
+    from dotenv import load_dotenv
+
+    load_dotenv()  # optional HF_HOME for the model cache; no keys are needed here
     ingest_pdf_directory()
