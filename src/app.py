@@ -276,7 +276,7 @@ def _render_recommendation_card(recommendation: ProgramRecommendation) -> None:
           <div>Campus: {escape(recommendation.campus)}</div>
           <div>Calculated aggregate: {recommendation.calculated_aggregate:.2f}%</div>
           <div>Historical closing merit: {historical}</div>
-          <div>Estimated annual fee: {annual_fee}</div>
+          <div>Annual fee (as stated): {annual_fee}</div>
           <p>{escape(recommendation.reasoning)}</p>
         </div>
         """,

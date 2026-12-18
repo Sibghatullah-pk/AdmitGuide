@@ -73,11 +73,21 @@ from src.safety import (
     implies_admission_promise,
     requests_admission_promise,
 )
+from src.catalog import (
+    CatalogEntry,
+    entry_key,
+    select_entries,
+    to_candidate,
+    verified_catalog,
+)
 from src.tools import (
     MeritValidationError,
+    assess_programmes,
+    calculate_merit,
     calculate_merit_tool,
     calculate_percentage,
     is_valid_citation,
+    normalize_university,
     recommend_programmes_tool,
 )
 
@@ -160,7 +170,7 @@ class AgentState(TypedDict, total=False):
     # Per-turn bookkeeping written by extract_profile_node and reset every turn.
     profile_updates: list[str]
     profile_issues: list[str]
-    # "deterministic", "llm" or "tool": who wrote this turn's draft answer.
+    # "deterministic", "llm", "tool" or "recommend": who writes this turn's answer.
     reply_kind: str
 
 
@@ -1020,7 +1030,7 @@ def _deterministic_reply(
     memory = _memory_reply(text, profile)
     if memory:
         return memory
-    if updates and not _is_question(text):
+    if updates and not _is_question(text) and not _is_recommendation_request(lowered):
         return f"Thanks, I saved your details:\n{_profile_summary(profile)}"
     return None
 
@@ -1037,6 +1047,8 @@ def router_agent_node(state: AgentState) -> AgentState:
     )
     if reply is not None:
         return {"messages": [AIMessage(content=reply)], "reply_kind": "deterministic"}
+    if _is_recommendation_request(lowered):
+        return {"reply_kind": "recommend"}
 
     if LLM is not None:
         try:
@@ -1045,6 +1057,11 @@ def router_agent_node(state: AgentState) -> AgentState:
                 [SystemMessage(content=SYSTEM_PROMPT), *messages],
             )
             if isinstance(response, AIMessage):
+                if any(call.get("name") == "recommend_programmes_tool"
+                       for call in response.tool_calls):
+                    # Candidate data written by the model is discarded: recommendations
+                    # are built only from the source-verified catalog.
+                    return {"reply_kind": "recommend"}
                 if response.tool_calls:
                     return {"messages": [_with_saved_profile(response, profile)],
                             "reply_kind": "tool"}
@@ -1264,10 +1281,223 @@ def _validated_summary(
     return text, list(dict.fromkeys(all_cited))
 
 
+_RECOMMENDATION_RE = re.compile(
+    r"\brecommend\w*\b"
+    r"|\bsuggest\w*\b.{0,30}\b(?:programmes?|programs?|degrees?|universit(?:y|ies)|options)\b"
+    r"|\b(?:which|what)\b.{0,40}\b(?:programmes?|programs?|degrees?|universit(?:y|ies))\b"
+    r".{0,30}\b(?:should|can|could)\s+i\b"
+    r"|\bmy (?:programme |program )?options\b|\bshortlist\b",
+    re.IGNORECASE,
+)
+MAX_LISTED_OPTIONS = 8
+_NO_CLOSING_MERIT = (
+    "No historical closing merit is published in the available documents, so no "
+    "chance tier is given."
+)
+
+
+def _is_recommendation_request(lowered: str) -> bool:
+    return bool(_RECOMMENDATION_RE.search(lowered))
+
+
+def _quote(excerpt: Any) -> str:
+    return f'{excerpt.label}: "{excerpt.text}" {excerpt.citation}'
+
+
+def _fee_lines(entry: CatalogEntry, budget: int | None) -> list[str]:
+    if not entry.fees:
+        return ["Fee: not found in the documents for this programme."]
+    lines = []
+    for fee in entry.fees:
+        lines.append(f"Fee: PKR {fee.amount_pkr:,} {fee.unit} ({fee.description}).")
+    lines.append(_quote(entry.fees[0].excerpt))
+    annual = entry.annual_fee_pkr()
+    if budget is not None:
+        if annual is None:
+            units = " / ".join(dict.fromkeys(fee.unit for fee in entry.fees))
+            lines.append(
+                f"Budget fit unknown: the fee is stated {units}, not per year, and is "
+                "not converted."
+            )
+        elif annual <= budget:
+            lines.append(f"Within your stated budget of PKR {budget:,} per year.")
+        else:
+            lines.append(f"Above your stated budget of PKR {budget:,} per year.")
+    return lines
+
+
+def _aggregate_status(universities: list[str], profile: StudentProfile) -> tuple[list[str], list[str]]:
+    """Deterministic aggregate per university, plus requests for missing or wrong marks."""
+    lines, asks = [], []
+    for university in universities:
+        try:
+            lines.append(f"{university}: {calculate_merit(university, profile):.2f}% "
+                         "(project merit formula)")
+        except MeritValidationError as error:
+            lines.append(f"{university}: not calculated. {error}")
+            test = _REQUIRED_TEST.get(university.replace(" (AU)", ""))
+            if profile.matric_obtained is None or profile.fsc_obtained is None:
+                asks.append("your Matric and FSc marks (obtained and total)")
+            elif test and profile.entry_test_type != test:
+                asks.append(f"your {_TEST_DISPLAY[test]} score (obtained and total) for {university}")
+            elif profile.entry_test_obtained is None:
+                asks.append(f"your {_TEST_DISPLAY.get(test or '', 'entry-test')} score and total")
+    return lines, list(dict.fromkeys(asks))
+
+
+def _recommendation_reply(
+    text: str, profile: StudentProfile
+) -> tuple[str, list[ProgramRecommendation], list[str]]:
+    """Programme options from the verified catalog only, assessed deterministically.
+
+    Returns (reply, ranked recommendations, citations). A programme is ranked only
+    against a cited historical closing merit; every other matching programme is
+    listed as unassessed with the reason, and no tier is invented for it.
+    """
+    university = _mentioned_university(text.lower())
+    entries, notes = select_entries(verified_catalog(), profile, university)
+    if not entries:
+        reason = " ".join(notes) or "No verified programme evidence matches this request."
+        return f"{reason} I can only suggest programmes that the university documents list.", [], []
+
+    report = assess_programmes(profile, [to_candidate(entry) for entry in entries])
+    by_key = {entry_key(entry): entry for entry in entries}
+    cities = [c.strip().casefold() for c in profile.preferred_cities if c.strip()]
+    budget = profile.max_annual_budget_pkr
+    citations: list[str] = []
+
+    def describe(entry: CatalogEntry) -> list[str]:
+        lines = [_quote(entry.programme)]
+        if entry.campus_evidence:
+            lines.append(_quote(entry.campus_evidence))
+        lines += _fee_lines(entry, budget)
+        lines += [_quote(excerpt) for excerpt in entry.eligibility]
+        lines += list(entry.notes)
+        citations.extend(excerpt.citation for excerpt in entry.excerpts())
+        return lines
+
+    universities = list(dict.fromkeys(entry.university for entry in entries))
+    aggregate_lines, asks = _aggregate_status(universities, profile)
+    parts = ["Programme options from the university documents (verified catalog):"]
+    parts += notes
+    parts.append("Your aggregates:\n" + "\n".join(f"- {line}" for line in aggregate_lines))
+
+    if report.ranked:
+        ranked_lines = []
+        for position, rec in enumerate(report.ranked, start=1):
+            entry = by_key[(rec.university, rec.program_name, rec.campus)]
+            detail = "\n".join(f"   - {line}" for line in describe(entry))
+            ranked_lines.append(
+                f"{position}. {rec.university}, {rec.program_name} ({rec.campus}): "
+                f"{rec.eligibility_tier}, aggregate {rec.calculated_aggregate:.2f}% vs "
+                f"historical closing merit {rec.historical_closing_merit:g}% "
+                f"{rec.citation}\n{detail}"
+            )
+        parts.append("Compared with a cited historical closing merit:\n" + "\n".join(ranked_lines))
+
+    unassessed = sorted(
+        (by_key[entry_key_of(item.programme)] for item in report.unassessed),
+        key=lambda e: (not any(c in e.campus.casefold() for c in cities),
+                       entries.index(e)),
+    )
+    if unassessed:
+        shown = unassessed[:MAX_LISTED_OPTIONS]
+        option_lines = []
+        for position, entry in enumerate(shown, start=1):
+            detail = "\n".join(f"   - {line}" for line in describe(entry))
+            option_lines.append(f"{position}. {entry.university}, {entry.program_name} "
+                                f"({entry.campus})\n{detail}")
+        more = len(unassessed) - len(shown)
+        tail = (f"\n{more} more matching programmes; name a university or field to narrow "
+                "the list." if more > 0 else "")
+        parts.append(f"Unassessed options. {_NO_CLOSING_MERIT}\n" + "\n".join(option_lines) + tail)
+
+    if asks:
+        parts.append("To calculate the missing aggregates, please share " + "; ".join(asks) + ".")
+    reply = "\n\n".join(parts)
+    return reply, list(report.ranked), list(dict.fromkeys(citations))
+
+
+def entry_key_of(programme: ProgramRecommendation) -> tuple[str, str, str]:
+    return (programme.university, programme.program_name, programme.campus)
+
+
+def recommendation_node(state: AgentState) -> AgentState:
+    """Recommend programmes from verified catalog evidence and the saved profile.
+
+    Model-written candidate data never reaches this node; the router discards it.
+    """
+    text = _latest_human_text(state.get("messages", []))
+    profile = state.get("student_profile") or StudentProfile()
+    try:
+        reply, ranked, citations = _recommendation_reply(text, profile)
+    except (MeritValidationError, ValueError) as error:
+        logger.warning("Recommendation failed: %s", type(error).__name__)
+        reply, ranked, citations = (
+            "I couldn't build programme options from the saved profile. Please check "
+            "your marks and preferences.", [], [])
+    return {
+        "messages": [AIMessage(content=reply)],
+        "latest_recommendations": ranked,
+        "latest_citations": citations,
+    }
+
+
+# Topics where a paraphrase can keep every number right and still change the
+# meaning (whose fee, which criterion, which year). Summaries on these topics
+# keep the exact source lines next to the model's wording.
+_CONTEXT_TOPIC_RE = re.compile(
+    r"\bfees?\b|\btuition\b|\bcharges?\b|\bdues\b|\beligib|\bcriteri|\brequire"
+    r"|\bminimum\b|\bmerit\b|\baggregate\b|\bclosing\b|\bcut-?off\b|\bmarks\b|%",
+    re.IGNORECASE,
+)
+MAX_CONTEXT_EXCERPTS = 6
+# PDF lines are short layout lines; a qualifier ("for ACT/SAT seats") is often two
+# lines above the figure it governs.
+CONTEXT_LINES_BEFORE = 2
+
+
+def _line_numbers(text: str) -> set[str]:
+    return {_norm_number(t) for t in _NUMBER_TOKEN_RE.findall(text)}
+
+
+def _line_words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]{4,}", text.lower()))
+
+
+def _context_excerpts(summary: str, passages: str) -> list[str]:
+    """Exact passage lines behind each cited summary sentence, with the two lines before.
+
+    The best line shares the most numbers with the sentence, then the most words.
+    Every returned line is copied verbatim from this turn's verified passages.
+    """
+    by_citation = _passages_by_citation(passages)
+    excerpts: list[str] = []
+    for sentence in (part.strip() for part in _SENTENCE_END_RE.split(summary)):
+        cited = [_canonical_citation(*m) for m in CITATION_LIKE_RE.findall(sentence)]
+        claim = CITATION_LIKE_RE.sub(" ", sentence)
+        numbers, words = _line_numbers(claim), _line_words(claim)
+        for citation in dict.fromkeys(cited):
+            lines = [line.strip() for line in by_citation.get(citation, "").splitlines()
+                     if line.strip()]
+            if not lines:
+                continue
+            scores = [(len(numbers & _line_numbers(line)), len(words & _line_words(line)))
+                      for line in lines]
+            best = max(range(len(lines)), key=lambda i: scores[i])
+            if scores[best] == (0, 0):
+                continue
+            text = " ".join(lines[max(0, best - CONTEXT_LINES_BEFORE): best + 1])
+            excerpts.append(f'"{text}" {citation}')
+    return list(dict.fromkeys(excerpts))[:MAX_CONTEXT_EXCERPTS]
+
+
 tool_node = ToolNode(BOUND_TOOLS)
 
 
 def route_after_router(state: AgentState) -> str:
+    if state.get("reply_kind") == "recommend":
+        return "recommendation_node"
     messages = state.get("messages", [])
     if messages:
         latest = messages[-1]
@@ -1408,6 +1638,16 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
                     logger.warning("LLM summary failed grounding checks; using the passages.")
                 else:
                     answer, citations = checked
+                    if answer != FALLBACK and (
+                        _CONTEXT_TOPIC_RE.search(current_text) or _CONTEXT_TOPIC_RE.search(answer)
+                    ):
+                        excerpts = _context_excerpts(answer, verified[0])
+                        if excerpts:
+                            answer = (f"{answer}\n\nSource excerpts (exact wording):\n"
+                                      + "\n".join(f"- {e}" for e in excerpts))
+    elif state.get("reply_kind") == "recommend":
+        answer = draft
+        citations = [c for c in state.get("latest_citations", []) if is_valid_citation(c)]
     elif state.get("reply_kind") == "llm":
         answer, citations = _checked_llm_answer(draft, set(evidence))
     else:
@@ -1417,8 +1657,12 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
         answer = FALLBACK
 
     guarantee_request = requests_admission_promise(current_text)
+    recommendations = (
+        list(state.get("latest_recommendations", []))
+        if state.get("reply_kind") == "recommend" else []
+    )
     if guarantee_request or implies_admission_promise(answer):
-        answer, citations = ADMISSION_REFUSAL, []
+        answer, citations, recommendations = ADMISSION_REFUSAL, [], []
 
     eligibility_topic = bool(
         _ELIGIBILITY_TOPIC_RE.search(current_text) or _ELIGIBILITY_TOPIC_RE.search(answer)
@@ -1434,8 +1678,8 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
     profile = state.get("student_profile") or StudentProfile()
     return {
         "latest_citations": citations,
-        # Recommendations are per turn; none are produced until cited candidates exist.
-        "latest_recommendations": [],
+        # Recommendations are per turn: only this turn's recommendation node sets them.
+        "latest_recommendations": recommendations,
         "messages": [AIMessage(content=answer)],
         "student_profile": profile,
     }
@@ -1448,14 +1692,20 @@ def build_graph() -> Any:
     builder.add_node("router_agent_node", router_agent_node)
     builder.add_node("tools", tool_node)
     builder.add_node("grounded_summary_node", grounded_summary_node)
+    builder.add_node("recommendation_node", recommendation_node)
     builder.add_node("safety_guardrail_node", safety_guardrail_node)
     builder.add_edge(START, "extract_profile_node")
     builder.add_edge("extract_profile_node", "router_agent_node")
     builder.add_conditional_edges(
         "router_agent_node",
         route_after_router,
-        {"tools": "tools", "safety_guardrail_node": "safety_guardrail_node"},
+        {
+            "tools": "tools",
+            "recommendation_node": "recommendation_node",
+            "safety_guardrail_node": "safety_guardrail_node",
+        },
     )
+    builder.add_edge("recommendation_node", "safety_guardrail_node")
     builder.add_edge("tools", "grounded_summary_node")
     builder.add_edge("grounded_summary_node", "safety_guardrail_node")
     builder.add_edge("safety_guardrail_node", END)

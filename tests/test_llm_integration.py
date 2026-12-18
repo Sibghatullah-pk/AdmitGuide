@@ -34,6 +34,10 @@ PASSAGES = (
     f"Source: {RULES}\nApplicants must pass the NET with at least 60% marks."
 )
 EVIDENCE = [FEES, RULES]
+# Fee, eligibility and merit summaries end with the exact source line (phase I4).
+FEE_CONTEXT = (
+    f'\n\nSource excerpts (exact wording):\n- "Tuition fee is PKR 171,350 per semester." {FEES}'
+)
 SAVED = StudentProfile(
     matric_obtained=990, matric_total=1100, fsc_obtained=990, fsc_total=1100,
     entry_test_type="NET", entry_test_obtained=120, entry_test_total=200,
@@ -279,7 +283,7 @@ def test_valid_llm_summary_becomes_the_answer(monkeypatch, retrieval):
     summary = f"NUST tuition is PKR 171,350 per semester. {FEES}"
     monkeypatch.setattr(agent, "LLM", _FakeLLM(summary))
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown == summary
+    assert response.reply_markdown == summary + FEE_CONTEXT
     assert response.citations == [FEES]
 
 
@@ -289,7 +293,7 @@ def test_full_width_citation_brackets_are_normalised(monkeypatch, retrieval):
     raw = "NUST tuition is PKR\u00a0171,350 per semester\u3010NUST_Fees_2026.pdf, Page 2\u3011"
     monkeypatch.setattr(agent, "LLM", _FakeLLM(raw))
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown == f"NUST tuition is PKR 171,350 per semester{FEES}"
+    assert response.reply_markdown == f"NUST tuition is PKR 171,350 per semester{FEES}" + FEE_CONTEXT
     assert response.citations == [FEES]
 
 
@@ -360,7 +364,7 @@ def test_transient_router_failure_does_not_switch_the_model_off(monkeypatch, ret
     model = _FailOnce("")
     monkeypatch.setattr(agent, "LLM", model)
     first = _ask("What is the NUST tuition fee?")
-    assert first.reply_markdown == summary  # router fell back; the summary still ran
+    assert first.reply_markdown == summary + FEE_CONTEXT  # router fell back; summary ran
     assert agent.LLM is model
 
 
@@ -446,3 +450,34 @@ def test_all_unusable_providers_raise_so_the_caller_goes_offline(monkeypatch):
     with pytest.raises(agent.ProvidersUnusableError):
         agent._invoke_with_provider_fallback(lambda p: p, [])
     assert first.calls == 1 and second.calls == 1
+
+
+def test_context_excerpt_keeps_the_line_that_gives_the_figure_its_meaning():
+    # Real NUST_Prospectus_2025.pdf p2 wording: the 60% rule belongs to ACT/SAT seats.
+    # A live summary once presented it as general NET eligibility (phase I3 finding).
+    citation = "[NUST_Prospectus_2025.pdf, Page 2]"
+    passages = (
+        f"Source: {citation}\n"
+        "this option and compete for ACT/SAT seats by taking ACT/SAT Test and\n"
+        "submitting the following scores:-\n"
+        "Minimum 60% aggregate marks each in SSC and HSSC OR equivalent exams."
+    )
+    summary = f"Candidates need at least 60% aggregate marks in SSC and HSSC. {citation}"
+    assert agent._validated_summary(summary, passages, [citation]) is not None
+    excerpts = agent._context_excerpts(summary, passages)
+    assert excerpts == [
+        '"this option and compete for ACT/SAT seats by taking ACT/SAT Test and submitting the '
+        'following scores:- Minimum 60% aggregate marks each in SSC and HSSC OR equivalent '
+        f'exams." {citation}'
+    ]
+
+
+def test_context_excerpts_are_added_only_for_fee_eligibility_and_merit_topics(
+        monkeypatch, retrieval):
+    retrieval(_evidence())
+    summary = f"Applicants must pass the NET. {RULES}"
+    monkeypatch.setattr(agent, "LLM", _FakeLLM(summary))
+    plain = _ask("What does NUST say about the NET?")
+    assert plain.reply_markdown == summary
+    eligibility = _ask("What are the NUST eligibility criteria?")
+    assert eligibility.reply_markdown.startswith(summary + "\n\nSource excerpts (exact wording):")
