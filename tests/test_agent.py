@@ -28,12 +28,20 @@ def _run_with_model_error(error: Exception, thread_id: str) -> CounselorResponse
     original_llm = agent.LLM
     agent.LLM = FailingLLM()
     try:
+        # A prospectus question is routed to the LLM, so the provider error is hit
+        # here and the agent must switch to the local fallback instead of crashing.
+        first = run_counselor_turn(
+            "What does the NUST prospectus say about underwater robotics?",
+            thread_id,
+        )
+        assert agent.LLM is None
+        assert first.reply_markdown == "Not found in prospectus."
+        # Aggregates are always deterministic and never depend on the LLM.
         response = run_counselor_turn(
             "I got 990/1100 in Matric and 940/1100 in FSc. "
             "What is my FAST aggregate if I got 74/100 in the NU test?",
             thread_id,
         )
-        assert agent.LLM is None
     finally:
         agent.LLM = original_llm
 

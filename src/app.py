@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from html import escape
 import os
-import re
 import sys
 from uuid import uuid4
 from pathlib import Path
@@ -14,7 +13,9 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.agent import run_counselor_turn
+from src.safety import ADMISSION_REFUSAL, implies_admission_promise
 from src.schemas import CounselorResponse, ProgramRecommendation, StudentProfile
+from src.tools import MeritValidationError, calculate_merit, calculate_percentage
 
 UNIVERSITIES = (
     ("NUST", "NET"),
@@ -27,13 +28,16 @@ ADVISORY_DISCLAIMER = (
     "Admissions guidance is non-binding. Selection is not guaranteed; "
     "confirm current requirements with the university."
 )
-_POSITIVE_ADMISSION_PROMISE = re.compile(
-    r"\b(?:you\b.{0,40}\b(?:are|will be)\s+(?:guaranteed|assured|certain)"
-    r"|(?:admission|acceptance)\s+(?:is\s+)?(?:guaranteed|certain|assured)"
-    r"|(?:guarantee|promise)\b.{0,70}\b(?:admission|acceptance|a place)\b"
-    r"|(?:definitely|certainly)\b.{0,70}\b(?:be admitted|accepted|admission)\b)",
-    re.IGNORECASE | re.DOTALL,
-)
+_UI_REFUSAL = f"{ADMISSION_REFUSAL} This guidance is non-binding."
+
+
+def _safe_reply(reply: str) -> str:
+    """Replace a reply that promises admission; keep negated disclaimers intact.
+
+    "This guidance does not guarantee admission" is allowed, while
+    "You are guaranteed admission" is replaced.
+    """
+    return _UI_REFUSAL if implies_admission_promise(reply) else reply
 
 
 def configure_langsmith() -> bool:
@@ -170,23 +174,14 @@ def _profile_sidebar() -> StudentProfile:
     st.session_state["profile"] = updated_profile
 
     sidebar.markdown("**Live profile**")
-    if updated_profile.matric_obtained is not None:
-        sidebar.caption(
-            f"Matric: {updated_profile.matric_obtained:g}/"
-            f"{updated_profile.matric_total:g} "
-            f"({updated_profile.matric_obtained / updated_profile.matric_total:.1%})"
-        )
-    if updated_profile.fsc_obtained is not None:
-        sidebar.caption(
-            f"FSc: {updated_profile.fsc_obtained:g}/{updated_profile.fsc_total:g} "
-            f"({updated_profile.fsc_obtained / updated_profile.fsc_total:.1%})"
-        )
-    if updated_profile.entry_test_obtained is not None:
-        sidebar.caption(
-            f"{updated_profile.entry_test_type}: "
-            f"{updated_profile.entry_test_obtained:g}/"
-            f"{updated_profile.entry_test_total:g}"
-        )
+    test_label = updated_profile.entry_test_type or "Entry test"
+    for label, obtained, total in (
+        ("Matric", updated_profile.matric_obtained, updated_profile.matric_total),
+        ("FSc", updated_profile.fsc_obtained, updated_profile.fsc_total),
+        (test_label, updated_profile.entry_test_obtained, updated_profile.entry_test_total),
+    ):
+        if obtained is not None:
+            _render_score_line(label, obtained, total)
     if updated_profile.preferred_fields:
         sidebar.caption(f"Fields: {', '.join(updated_profile.preferred_fields)}")
     if updated_profile.preferred_cities:
@@ -198,6 +193,19 @@ def _profile_sidebar() -> StudentProfile:
 
     _render_aggregate_previews(updated_profile)
     return updated_profile
+
+
+def _render_score_line(label: str, obtained: float, total: float | None) -> None:
+    """Show a score with its percentage, or a warning when the pair is invalid."""
+    try:
+        percentage = calculate_percentage(obtained, total, label)
+    except MeritValidationError as exc:
+        st.sidebar.warning(
+            f"{label}: {obtained:g}/{total if total is None else f'{total:g}'} is not valid. "
+            f"{exc} These marks will not be used."
+        )
+        return
+    st.sidebar.caption(f"{label}: {obtained:g}/{total:g} ({percentage:.1f}%)")
 
 
 def _render_aggregate_previews(profile: StudentProfile) -> None:
@@ -215,12 +223,6 @@ def _render_aggregate_previews(profile: StudentProfile) -> None:
         sidebar.caption("Enter the relevant entry-test marks to preview aggregates.")
         return
 
-    try:
-        from src.tools import calculate_merit
-    except ImportError as exc:
-        sidebar.error(f"Merit calculator could not be loaded: {exc}")
-        return
-
     for university, required_test in UNIVERSITIES:
         if profile.entry_test_type != required_test:
             sidebar.metric(university, "—")
@@ -228,11 +230,23 @@ def _render_aggregate_previews(profile: StudentProfile) -> None:
             continue
         try:
             aggregate = calculate_merit(university, profile)
-        except NotImplementedError:
-            sidebar.metric(university, "Unavailable")
-            sidebar.caption("The deterministic merit calculator is not implemented.")
+        except MeritValidationError as exc:
+            # Invalid or ambiguous marks: explain instead of crashing the page,
+            # and never show an invented value.
+            sidebar.metric(university, "—")
+            sidebar.caption(_friendly_preview_error(str(exc)))
             continue
         sidebar.metric(university, f"{aggregate:.2f}%")
+
+
+def _friendly_preview_error(message: str) -> str:
+    message = message.replace("the student's", "your")
+    if "Part-1 total is missing or ambiguous" in message:
+        return (
+            "Enter your FSc Part-1 total (for example 550) to preview this "
+            "aggregate; 1100 is the full-FSc total."
+        )
+    return f"Check your marks: {message}"
 
 
 def _render_recommendation_card(recommendation: ProgramRecommendation) -> None:
@@ -272,13 +286,8 @@ def _render_recommendation_card(recommendation: ProgramRecommendation) -> None:
 
 
 def _render_response(response: CounselorResponse) -> None:
-    reply = response.reply_markdown
+    reply = _safe_reply(response.reply_markdown)
     lowered_reply = reply.lower()
-    if _POSITIVE_ADMISSION_PROMISE.search(reply):
-        reply = (
-            "I can't guarantee or promise admission. University decisions are "
-            "independent, and this guidance is non-binding."
-        )
     st.markdown(reply)
     if response.citations:
         with st.expander("Sources and citations"):
@@ -332,7 +341,9 @@ def main() -> None:
     if prompt:
         with st.spinner("Preparing grounded guidance..."):
             try:
-                response = run_counselor_turn(prompt, thread_id)
+                # The sidebar profile is sent with every turn so manual edits reach
+                # the agent; the returned profile is written back to the sidebar.
+                response = run_counselor_turn(prompt, thread_id, profile=profile)
             except Exception as exc:
                 st.error(f"The counselor could not complete this turn: {exc}")
                 return

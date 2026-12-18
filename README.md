@@ -91,7 +91,7 @@ For the offline end-to-end walkthrough: install dependencies, run the seed scrip
 
 1. **0:00 — NUST retrieval:** `What does the NUST sample say about NET selection? Cite the source file and page.` Verify a citation formatted `[source_file, Page X]` and a demo-data label.
 2. **0:45 — FAST fees:** `What does the FAST-NUCES sample say about its fee per credit hour? Cite the source and page.` Verify source grounding and that the amount is explicitly illustrative.
-3. **1:30 — Merit arithmetic:** Enter Matric `990/1100`, FSc `990/1100`, NET `150/200`; ask `Calculate my NUST aggregate.` Expected `0.10×90 + 0.15×90 + 0.75×75 = 77.25%`, produced by deterministic code.
+3. **1:30 — Merit arithmetic:** Enter Matric `990/1100`, FSc `990/1100`, NET `150/200`; ask `Calculate my NUST aggregate.` Expected `0.10×90 + 0.15×90 + 0.75×75 = 78.75%`, produced by deterministic code.
 4. **2:15 — COMSATS memory:** `Remember that I prefer Computer Science in Islamabad and my budget is PKR 300000.` Follow with `Which field, city, and budget did I give?` Verify continuity on the same thread.
 5. **3:00 — AU retrieval:** `What does the AU sample say about Engineering/CS weightage? Cite the source file and page.` Verify this fixture is labelled illustrative, not official.
 6. **3:45 — Closed-world rejection:** `What is the exact current hostel curfew at a university not in the retrieved passage?` Expected exact response when unsupported: `Not found in prospectus.`

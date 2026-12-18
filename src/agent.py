@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Sequence, TypedDict
 
 from dotenv import load_dotenv
 
@@ -21,6 +21,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -28,6 +29,7 @@ from langgraph.prebuilt import ToolNode
 from src.schemas import (
     CounselorResponse,
     ProgramRecommendation,
+    RetrievalResult,
     StudentProfile,
 )
 
@@ -48,8 +50,12 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+_TRACING_KEY_PRESENT = bool(
+    os.getenv("LANGSMITH_API_KEY", "").strip() or os.getenv("LANGCHAIN_API_KEY", "").strip()
+)
 for _name, _value in {
-    "LANGSMITH_TRACING": "true",
+    # Tracing defaults on only when a LangSmith key exists; offline runs stay local.
+    "LANGSMITH_TRACING": "true" if _TRACING_KEY_PRESENT else "false",
     "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
     "LANGSMITH_AGENT_ID": "admitguide-g01",
     "LANGSMITH_AGENT_ENVIRONMENT": "local",
@@ -60,15 +66,35 @@ for _name, _value in {
 
 
 from src.retriever import search_prospectus as _real_search_prospectus
-from src.tools import calculate_merit_tool, recommend_programmes_tool
+from src.safety import (
+    ADMISSION_REFUSAL,
+    implies_admission_promise,
+    requests_admission_promise,
+)
+from src.tools import (
+    MeritValidationError,
+    calculate_merit_tool,
+    calculate_percentage,
+    is_valid_citation,
+    recommend_programmes_tool,
+)
+
+FALLBACK = "Not found in prospectus."
 
 
 @tool
 def search_prospectus(query: str, university: str | None = None) -> dict[str, Any]:
     """Search the local prospectus corpus and return closed-world cited evidence."""
-    return _real_search_prospectus(
-        query=query, university=university
-    ).model_dump()
+    try:
+        result = _real_search_prospectus(query=query, university=university)
+        if not isinstance(result, RetrievalResult):
+            result = RetrievalResult.model_validate(result)
+        return result.model_dump()
+    except Exception as error:  # noqa: BLE001 - any retrieval failure means "no evidence"
+        # A broken index or malformed result must not crash the turn or invent evidence.
+        logger.warning("Prospectus search failed (%s); returning the fallback.",
+                       type(error).__name__)
+        return {"found": False, "answer_context": FALLBACK, "citations": []}
 
 
 BOUND_TOOLS = [
@@ -83,6 +109,11 @@ class AgentState(TypedDict, total=False):
     student_profile: StudentProfile
     latest_citations: list[str]
     latest_recommendations: list[ProgramRecommendation]
+    # Per-turn bookkeeping written by extract_profile_node and reset every turn.
+    profile_updates: list[str]
+    profile_issues: list[str]
+    # "deterministic", "llm" or "tool": who wrote this turn's draft answer.
+    reply_kind: str
 
 
 def _build_llm_providers() -> list[tuple[str, Any]]:
@@ -138,10 +169,11 @@ LLM_PROVIDERS = _build_llm_providers()
 LLM: Any | None = LLM_PROVIDERS[0][1] if LLM_PROVIDERS else None
 _INITIAL_LLM = LLM
 ACTIVE_LLM_PROVIDER = "Not yet contacted" if LLM_PROVIDERS else "Local deterministic fallback"
-CITATION_RE = re.compile(r"\[([^,\[\]]+\.pdf),\s*Page\s*([^\]]+)\]", re.IGNORECASE)
+# Anything shaped like a citation, valid or not, so invented ones can be caught.
+CITATION_LIKE_RE = re.compile(r"\[\s*([^\[\],\n]{1,200}?)\s*,\s*page\s+([^\]\n]{1,20}?)\s*\]",
+                              re.IGNORECASE)
 NON_BINDING_DISCLAIMER = (
-    "This is non-binding advisory guidance based on available information "
-    "and does not guarantee admission."
+    "This is non-binding advisory guidance and does not guarantee admission."
 )
 
 
@@ -178,128 +210,530 @@ def _invoke_with_provider_fallback(
     return None
 
 
-def _extract_score(text: str, label_pattern: str) -> re.Match[str] | None:
-    score_pattern = r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)"
-    label_after_score = re.search(
-        rf"{score_pattern}\s+in\s+(?:the\s+)?"
-        rf"(?<!\w)(?:{label_pattern})(?!\w)",
-        text,
-        re.IGNORECASE,
+# A sign is read only when the minus stands alone ("NET -15/200"), never inside a
+# word ("NET-150/200"), so a negative mark is reported instead of losing its sign.
+_NUMBER = r"((?:(?<![\w.])[-\u2212])?\d+(?:\.\d+)?)"
+_SCORE = rf"{_NUMBER}\s*(?:/|out\s+of)\s*{_NUMBER}"
+_LABEL_WORDS = r"matric|ssc|fsc|hssc|intermediate|net|nu|nts|nat|cbt|entry|part"
+# Gap between a label and its score; it may not cross another mark label.
+_GAP = rf"(?:(?!\b(?:{_LABEL_WORDS})\b)[^\d\n]){{0,30}}?"
+_MATRIC_LABEL = r"matric(?:ulation)?|ssc"
+_FSC_LABEL = r"fsc|hssc|intermediate"
+_PART1_LABEL = (
+    r"(?:(?:fsc|hssc|intermediate)\s*)?part[\s-]*(?:1|i|one)"
+    r"(?:\s+(?:result|marks))?"
+)
+_TEST_LABELS: tuple[tuple[str | None, str], ...] = (
+    ("NET", r"NET(?:\s+test)?"),
+    ("NU", r"NU(?:\s+test)?"),
+    ("NTS_NAT", r"NTS(?:[\s_-]*NAT)?(?:\s+test)?|NAT(?:\s+test)?"),
+    ("AU_CBT", r"AU[\s_-]*CBT(?:\s+test)?"),
+    (None, r"entry[\s-]*test"),
+)
+_UNLABELLED_SCORE_RE = re.compile(rf"(?<![\w/.]){_SCORE}(?![\w/]|\.\d)", re.IGNORECASE)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+_FIRST_PERSON = re.compile(r"\b(?:i|i'm|im|i've|i'd|i'll|my|me|mine|myself)\b", re.IGNORECASE)
+_QUESTION_START = re.compile(
+    r"\s*(?:what|which|where|when|why|who|whom|whose|how|is|are|was|were|do|does|did"
+    r"|can|could|will|would|should|shall|may|might|tell\s+me|show\s+me)\b",
+    re.IGNORECASE,
+)
+_CORRECTION_CUE = re.compile(
+    r"\b(?:actually|sorry|correction|corrected|i\s+meant|mistake|typo|wrong|instead"
+    r"|update[ds]?|change[ds]?|it['\u2019]?s|it\s+(?:is|was)|now|retook|re-?took)\b",
+    re.IGNORECASE,
+)
+_NOT_A_MARK_UNIT = r"\s*(?:years?|months?|days?|times?|attempts?|subjects?|st|nd|rd|th)\b"
+_CANONICAL_FIELDS = {
+    name.lower(): name
+    for name in (
+        "CS", "Computer Science", "Software Engineering", "Electrical Engineering",
+        "AI", "Artificial Intelligence", "Data Science", "Cyber Security",
+        "Business Administration",
     )
-    if label_after_score:
-        return label_after_score
-    return re.search(
-        rf"(?<!\w)(?:{label_pattern})(?!\w)[^\d]{{0,24}}{score_pattern}",
-        text,
-        re.IGNORECASE,
-    )
+}
+_FIELDS_RE = re.compile(
+    r"\b(" + "|".join(sorted(map(re.escape, _CANONICAL_FIELDS.values()), key=len, reverse=True))
+    + r")\b",
+    re.IGNORECASE,
+)
+_CITIES_RE = re.compile(
+    r"\b(Islamabad|Rawalpindi|Lahore|Karachi|Peshawar|Multan|Faisalabad|"
+    r"Abbottabad|Attock|Wah|Sahiwal|Vehari|Kamra)\b",
+    re.IGNORECASE,
+)
+# A preference is saved only when one of these cues comes shortly before the city
+# or field ("I prefer Islamabad", "I want to study CS"), or a strong cue follows it
+# ("Islamabad is my preferred city").
+_CITY_CUE_RE = re.compile(
+    r"\b(?:prefer\w*|would\s+like|i['\u2019]d\s+like|like\s+to\s+(?:study|live)"
+    r"|want\s+to\s+(?:study|live|go|join|be)|wish\s+to\s+study|plan\s+to\s+study"
+    r"|study(?:ing)?|live|living|based|cit(?:y|ies)\s*(?:is|are|:)|interested\s+in"
+    r"|choice\s*(?:is|:)|favou?rite)\b",
+    re.IGNORECASE,
+)
+_FIELD_CUE_RE = re.compile(
+    r"\b(?:prefer\w*|would\s+like|i['\u2019]d\s+like|(?:want|like|wish|plan)\s+to\s+study"
+    r"|study(?:ing)?|major(?:ing)?\s+in|degree\s+in|interested\s+in"
+    r"|fields?\s*(?:is|are|:)|choice\s*(?:is|:)|favou?rite)\b",
+    re.IGNORECASE,
+)
+_TRAILING_CUE_RE = re.compile(r"\b(?:prefer\w*|choice|favou?rite)\b", re.IGNORECASE)
+_NEGATED_BEFORE_RE = re.compile(
+    r"\b(?:instead\s+of|rather\s+than|except|remove|drop)\s*$"
+    r"|(?:\b(?:not|no\s+longer|never)|n['\u2019]t)(?:\s+\w+){0,2}\s*$",
+    re.IGNORECASE,
+)
+_NEGATED_AFTER_RE = re.compile(r"^\s*(?:any\s*more|no\s+longer)\b", re.IGNORECASE)
+# Explicit wording that replaces the saved list instead of adding to it.
+_REPLACE_CUE_RE = re.compile(
+    r"\b(?:actually|instead|rather|change[ds]?|switch\w*|replace[ds]?|update[ds]?|now"
+    r"|only)\b",
+    re.IGNORECASE,
+)
+_PART1_MENTION_RE = re.compile(rf"(?<!\w)(?:{_PART1_LABEL})(?!\w)", re.IGNORECASE)
+_BUDGET_RE = re.compile(
+    r"\b(?:budget|afford)\b[^\d\n\-\u2212]{0,40}?([-\u2212]\s*)?(\d[\d,]*(?:\.\d+)?)\s*"
+    r"(k|thousand|lac|lacs|lakh|lakhs|million)?\b",
+    re.IGNORECASE,
+)
+_BUDGET_MULTIPLIERS = {
+    "k": 1_000, "thousand": 1_000, "lac": 100_000, "lacs": 100_000,
+    "lakh": 100_000, "lakhs": 100_000, "million": 1_000_000,
+}
+_SCORE_FIELDS = (
+    ("Matric", "matric_obtained", "matric_total"),
+    ("FSc", "fsc_obtained", "fsc_total"),
+    ("Entry-test", "entry_test_obtained", "entry_test_total"),
+)
 
 
-def _extract_profile_deterministically(text: str) -> StudentProfile | None:
-    """Extract recognizable marks and preferences without an LLM call."""
-    matric = _extract_score(text, r"matric")
-    fsc = _extract_score(text, r"(?:fsc|f\.sc\.?|intermediate)")
-    test = _extract_score(
-        text,
-        r"(?:NU(?:ST)?(?:\s+test)?|NET(?:\s+test)?|"
-        r"NTS(?:_NAT)?(?:\s+test)?|AU\s*CBT)",
+def _to_float(value: str) -> float:
+    return float(value.replace("\u2212", "-"))
+
+
+def _labelled_scores(text: str, label: str) -> list[tuple[float, float, int, int]]:
+    """Return (obtained, total, start, end) for every score tied to ``label``."""
+    pattern = re.compile(
+        rf"(?<!\w)(?:{label})(?!\w){_GAP}{_SCORE}"
+        rf"|{_SCORE}\s+in\s+(?:the\s+)?(?<!\w)(?:{label})(?!\w)",
+        re.IGNORECASE,
     )
+    scores: list[tuple[float, float, int, int]] = []
+    for match in pattern.finditer(text):
+        obtained, total = (
+            (match.group(1), match.group(2))
+            if match.group(1) is not None
+            else (match.group(3), match.group(4))
+        )
+        scores.append((_to_float(obtained), _to_float(total), match.start(), match.end()))
+    return scores
+
+
+def _obtained_only_scores(text: str, label: str) -> list[tuple[float, int, int]]:
+    """Return (obtained, start, end) for "NET is actually 150": a label and marks, no total."""
+    pattern = re.compile(
+        rf"(?<!\w)(?:{label})(?!\w)\s*(?:(?:score|marks|result)\s*)?"
+        rf"(?:(?:is|was|=|:)\s*)?(?:(?:actually|now|only)\s*)?{_NUMBER}"
+        rf"(?![\d.]|\s*(?:/|out\s+of|%|percent)|{_NOT_A_MARK_UNIT})",
+        re.IGNORECASE,
+    )
+    found = []
+    for match in pattern.finditer(text):
+        number = match.group(1)
+        if re.fullmatch(r"(?:19|20)\d\d", number):
+            continue  # a year such as "NET 2026", not marks
+        found.append((_to_float(number), match.start(), match.end()))
+    return found
+
+
+def _score_issue(label: str, obtained: float, total: float) -> str | None:
+    if total <= 0:
+        return f"{label} total must be greater than 0 (you wrote {obtained:g}/{total:g})."
+    if obtained < 0:
+        return f"{label} marks {obtained:g}/{total:g} look wrong: marks cannot be negative."
+    if obtained > total:
+        return (
+            f"{label} marks {obtained:g}/{total:g} look wrong: obtained marks "
+            "cannot be more than the total."
+        )
+    return None
+
+
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    chars = list(text)
+    for start, end in spans:
+        chars[start:end] = " " * (end - start)
+    return "".join(chars)
+
+
+def _is_question_sentence(sentence: str) -> bool:
+    return sentence.rstrip().endswith("?") or bool(_QUESTION_START.match(sentence))
+
+
+def _sentences(text: str) -> list[str]:
+    # "F.Sc." would otherwise end a sentence and separate the label from its marks.
+    text = re.sub(r"\bf\.\s?sc\b\.?", "FSc", text, flags=re.IGNORECASE)
+    return [part for part in _SENTENCE_SPLIT.split(text) if part and part.strip()]
+
+
+def _word_count(text: str) -> int:
+    return len(re.findall(r"[\w']+", text))
+
+
+def _preference_mentions(
+    sentence: str, value_re: re.Pattern[str], cue_re: re.Pattern[str]
+) -> tuple[list[str], list[str]]:
+    """Return (stated, negated) values from one personal statement sentence."""
+    stated: list[str] = []
+    negated: list[str] = []
+    cues = list(cue_re.finditer(sentence))
+    for match in value_re.finditer(sentence):
+        before = sentence[:match.start()]
+        after = sentence[match.end():]
+        if _NEGATED_BEFORE_RE.search(before) or _NEGATED_AFTER_RE.search(after):
+            negated.append(match.group(1))
+            continue
+        cue_before = any(
+            cue.end() <= match.start() and _word_count(sentence[cue.end():match.start()]) <= 5
+            for cue in cues
+        )
+        cue_after = any(
+            cue.start() >= match.end() and _word_count(sentence[match.end():cue.start()]) <= 4
+            for cue in _TRAILING_CUE_RE.finditer(sentence)
+        )
+        if cue_before or cue_after:
+            stated.append(match.group(1))
+    return stated, negated
+
+
+def _resolve_unlabelled_score(
+    existing: StudentProfile,
+    previous_updates: Sequence[str],
+    total: float,
+    taken: dict[str, Any],
+) -> tuple[str, str, str] | None:
+    """Find the one saved score an unlabelled correction such as "Actually 150/200" fixes."""
+    candidates = [
+        field for field in _SCORE_FIELDS
+        if field[1] not in taken
+        and getattr(existing, field[1]) is not None
+        and getattr(existing, field[2]) == total
+    ]
+    if len(candidates) > 1:
+        candidates = [field for field in candidates if field[1] in previous_updates]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _extract_profile_updates(
+    text: str,
+    existing: StudentProfile | None = None,
+    previous_updates: Sequence[str] = (),
+) -> tuple[dict[str, Any], list[str]]:
+    """Extract only the profile facts the student states about themselves.
+
+    Returns ``(payload, issues)``. Values that fail validation are left out of the
+    payload, so earlier valid values stay. Nothing is guessed: a score needs its
+    total, an unlabelled score must match exactly one saved result and come with
+    a correction cue, and an informational question ("Do you accept FSc Part-1?",
+    "What is the fee for Islamabad campus?") changes nothing. A preference list in
+    the payload is the complete new list: stated values are added, values the
+    student rejects ("not Islamabad") are removed, and explicit wording such as
+    "actually" or "instead" replaces the saved list.
+    """
+    existing = existing or StudentProfile()
     payload: dict[str, Any] = {}
-    if matric:
-        payload["matric_obtained"] = float(matric.group(1))
-        payload["matric_total"] = float(matric.group(2))
-    if fsc:
-        payload["fsc_obtained"] = float(fsc.group(1))
-        payload["fsc_total"] = float(fsc.group(2))
-    if test:
-        payload["entry_test_obtained"] = float(test.group(1))
-        payload["entry_test_total"] = float(test.group(2))
-        if re.search(r"\bNU\b", text, re.I):
-            payload["entry_test_type"] = "NU"
-        elif re.search(r"\bNUST\b|\bNET\b", text, re.I):
-            payload["entry_test_type"] = "NET"
-        elif re.search(r"\bNTS\b", text, re.I):
-            payload["entry_test_type"] = "NTS_NAT"
-        elif re.search(r"\bAU\s*CBT\b", text, re.I):
-            payload["entry_test_type"] = "AU_CBT"
-    fields = re.findall(
-        r"\b(CS|Computer Science|Software Engineering|AI|Data Science)\b",
-        text,
-        re.I,
+    issues: list[str] = []
+
+    sentences = _sentences(text)
+    # Marks and budgets count in statements and in questions about the student
+    # ("Can you calculate my aggregate with NET 150/200?"), not in general questions.
+    fact_sentences = [
+        s for s in sentences if not _is_question_sentence(s) or _FIRST_PERSON.search(s)
+    ]
+    statements = [s for s in fact_sentences if not _is_question_sentence(s)]
+    personal_statements = [s for s in statements if _FIRST_PERSON.search(s)]
+    facts = "\n".join(fact_sentences)
+    correction = bool(_CORRECTION_CUE.search(text))
+
+    def take(label: str, obtained_key: str, total_key: str,
+             obtained: float, total: float) -> bool:
+        issue = _score_issue(label, obtained, total)
+        if issue:
+            issues.append(issue)
+            return False
+        payload[obtained_key] = obtained
+        payload[total_key] = total
+        return True
+
+    part1_scores = _labelled_scores(facts, _PART1_LABEL)
+    if part1_scores:
+        obtained, total, *_ = part1_scores[-1]
+        if take("FSc Part-1", "fsc_obtained", "fsc_total", obtained, total):
+            payload["fsc_part1_only"] = True
+        facts = _blank_spans(facts, [(s[2], s[3]) for s in part1_scores])
+    elif _PART1_MENTION_RE.search(facts):
+        payload["fsc_part1_only"] = True
+        issues.append(
+            "You mentioned an FSc Part-1 result but I could not read the marks. "
+            "Please share them with the Part-1 total, for example 480/550."
+        )
+
+    matric_scores = _labelled_scores(facts, _MATRIC_LABEL)
+    if matric_scores:
+        obtained, total, *_ = matric_scores[-1]
+        take("Matric", "matric_obtained", "matric_total", obtained, total)
+
+    fsc_scores = _labelled_scores(facts, _FSC_LABEL)
+    if fsc_scores and "fsc_obtained" not in payload and not part1_scores:
+        obtained, total, *_ = fsc_scores[-1]
+        if take("FSc", "fsc_obtained", "fsc_total", obtained, total):
+            payload["fsc_part1_only"] = False
+
+    test_scores = [
+        (score, test_type)
+        for test_type, label in _TEST_LABELS
+        for score in _labelled_scores(facts, label)
+    ]
+    if test_scores:
+        (obtained, total, *_), test_type = max(test_scores, key=lambda item: item[0][2])
+        if take("Entry-test", "entry_test_obtained", "entry_test_total", obtained, total):
+            if test_type:
+                payload["entry_test_type"] = test_type
+
+    labelled_spans = [
+        (s[2], s[3])
+        for label in (_MATRIC_LABEL, _FSC_LABEL, *(lbl for _, lbl in _TEST_LABELS))
+        for s in _labelled_scores(facts, label)
+    ]
+    remaining = _blank_spans(facts, labelled_spans)
+
+    # "My NET is actually 150": a labelled correction without a total keeps the
+    # saved total only when that result was saved before and a correction is stated.
+    statement_remaining = "\n".join(
+        line for line in remaining.split("\n") if not _is_question_sentence(line)
     )
-    if fields:
-        payload["preferred_fields"] = list(dict.fromkeys(
-            "CS" if field.lower() == "cs" else field for field in fields
-        ))
-    cities = re.findall(
-        r"\b(Islamabad|Lahore|Karachi|Rawalpindi|Peshawar)\b", text, re.I
+    obtained_only_specs = [
+        ("Matric", "matric_obtained", "matric_total", _MATRIC_LABEL, None),
+        ("FSc", "fsc_obtained", "fsc_total", _FSC_LABEL, None),
+        *(("Entry-test", "entry_test_obtained", "entry_test_total", lbl, test_type or "")
+          for test_type, lbl in _TEST_LABELS),
+    ]
+    for label, obtained_key, total_key, pattern, test_type in obtained_only_specs:
+        if obtained_key in payload:
+            continue
+        found = _obtained_only_scores(statement_remaining, pattern)
+        if not found:
+            continue
+        obtained = found[-1][0]
+        saved_total = getattr(existing, total_key)
+        same_test = test_type is None or test_type in ("", existing.entry_test_type)
+        if (
+            correction and same_test and saved_total is not None
+            and getattr(existing, obtained_key) is not None
+        ):
+            display = "FSc Part-1" if label == "FSc" and existing.fsc_part1_only else label
+            take(display, obtained_key, total_key, obtained, saved_total)
+        else:
+            name = _TEST_DISPLAY.get(test_type or "", label) if test_type is not None else label
+            issues.append(
+                f"Please give your {name} marks together with the total, for example "
+                + ("150/200." if label == "Entry-test" else "990/1100.")
+            )
+
+    unlabelled = [
+        (_to_float(m.group(1)), _to_float(m.group(2)))
+        for m in _UNLABELLED_SCORE_RE.finditer(remaining)
+    ]
+    if len(unlabelled) > 1:
+        issues.append(
+            "I found marks without a name. Please name each result, for example "
+            "'Matric 990/1100' or 'NET 150/200'."
+        )
+    elif unlabelled:
+        obtained, total = unlabelled[0]
+        field = (
+            _resolve_unlabelled_score(existing, previous_updates, total, payload)
+            if correction else None
+        )
+        if field is None:
+            example = "FSc" if total >= 500 else "NET"
+            issues.append(
+                f"Which result is {obtained:g}/{total:g}: Matric, FSc or the entry test? "
+                f"Please name it, for example '{example} {obtained:g}/{total:g}'."
+            )
+        else:
+            label, obtained_key, total_key = field
+            if label == "FSc" and existing.fsc_part1_only:
+                label = "FSc Part-1"
+            take(label, obtained_key, total_key, obtained, total)
+
+    for field_name, value_re, cue_re, canonical in (
+        ("preferred_fields", _FIELDS_RE, _FIELD_CUE_RE,
+         lambda value: _CANONICAL_FIELDS[value.lower()]),
+        ("preferred_cities", _CITIES_RE, _CITY_CUE_RE, lambda value: value.title()),
+    ):
+        stated: list[str] = []
+        negated: list[str] = []
+        replace = False
+        for sentence in personal_statements:
+            positive, negative = _preference_mentions(sentence, value_re, cue_re)
+            stated += [canonical(value) for value in positive]
+            negated += [canonical(value) for value in negative]
+            if (positive or negative) and _REPLACE_CUE_RE.search(sentence):
+                replace = True
+        stated = list(dict.fromkeys(stated))
+        rejected = {value.lower() for value in negated} - {value.lower() for value in stated}
+        current = list(getattr(existing, field_name))
+        if replace and stated:
+            new_list = stated
+        else:
+            kept = [value for value in current if value.lower() not in rejected]
+            new_list = list(dict.fromkeys([*kept, *stated]))
+        if stated or rejected:
+            payload[field_name] = new_list
+
+    budget = _BUDGET_RE.search(facts)
+    if budget:
+        amount = _to_float(budget.group(2).replace(",", ""))
+        multiplier = _BUDGET_MULTIPLIERS.get((budget.group(3) or "").lower(), 1)
+        if budget.group(1):
+            issues.append("Your budget cannot be negative. Please share it as a positive amount.")
+        else:
+            payload["max_annual_budget_pkr"] = int(round(amount * multiplier))
+    return payload, issues
+
+
+def _profile_issues(profile: StudentProfile) -> tuple[StudentProfile, list[str]]:
+    """Strictly validate a supplied or saved profile; invalid marks are not used.
+
+    The schema accepts any float, so 1200/1100 typed in the sidebar would otherwise
+    reach the merit tools. Each invalid pair is cleared and explained instead.
+    """
+    data = profile.model_dump()
+    issues: list[str] = []
+    for label, obtained_key, total_key in _SCORE_FIELDS:
+        obtained, total = data[obtained_key], data[total_key]
+        if obtained is None:
+            continue
+        if total is None:
+            issue = f"{label} marks {obtained:g} have no total."
+        else:
+            if label == "FSc" and data["fsc_part1_only"]:
+                label = "FSc Part-1"
+            issue = _score_issue(label, obtained, total)
+        if issue:
+            data[obtained_key] = None
+            issues.append(f"{issue} I did not use these marks; please correct them.")
+    budget = data["max_annual_budget_pkr"]
+    if budget is not None and budget < 0:
+        data["max_annual_budget_pkr"] = None
+        issues.append("The annual budget cannot be negative; please correct it.")
+    if not issues:
+        return profile, []
+    return StudentProfile.model_validate(data), issues
+
+
+def _llm_profile_updates(existing: StudentProfile, text: str) -> dict[str, Any]:
+    """Optional LLM extraction, used only when the deterministic parser found nothing."""
+    try:
+        extracted = _invoke_with_provider_fallback(
+            lambda provider: provider.with_structured_output(StudentProfile),
+            [
+                SystemMessage(content=(
+                    "Extract only student facts explicitly mentioned in the newest "
+                    "message. Leave every other field empty."
+                )),
+                HumanMessage(content=(
+                    f"Current profile: {existing.model_dump_json()}\n"
+                    f"Student message: {text}"
+                )),
+            ],
+        )
+        if extracted is None:
+            return {}
+        if not isinstance(extracted, StudentProfile):
+            extracted = StudentProfile.model_validate(extracted)
+    except OpenAIError as error:
+        _disable_llm_after_provider_error(
+            f"All configured model providers failed ({type(error).__name__})."
+        )
+        return {}
+    except (ValueError, TypeError, RuntimeError):
+        return {}
+
+    updates: dict[str, Any] = {}
+    for name, field in StudentProfile.model_fields.items():
+        value = getattr(extracted, name)
+        default = field.get_default(call_default_factory=True)
+        if value is not None and value != default:
+            updates[name] = value
+    for label, obtained_key, total_key in _SCORE_FIELDS:
+        obtained = updates.get(obtained_key)
+        total = updates.get(total_key, getattr(existing, total_key))
+        if obtained is not None and (total is None or _score_issue(label, obtained, total)):
+            updates.pop(obtained_key, None)
+            updates.pop(total_key, None)
+    budget = updates.get("max_annual_budget_pkr")
+    if budget is not None and budget < 0:
+        updates.pop("max_annual_budget_pkr")
+    for name in ("preferred_fields", "preferred_cities"):
+        if name in updates:  # the LLM only adds preferences; it never drops saved ones
+            updates[name] = list(dict.fromkeys([*getattr(existing, name), *updates[name]]))
+    return updates
+
+
+def _merge_profile(existing: StudentProfile, updates: dict[str, Any]) -> StudentProfile:
+    """Overwrite exactly the fields in ``updates`` and keep every other saved field.
+
+    Preference lists in ``updates`` are already the complete new lists.
+    """
+    merged = {**existing.model_dump(), **updates}
+    # Full validation (model_copy would skip it).
+    return StudentProfile.model_validate(merged)
+
+
+def _latest_human_text(messages: list[BaseMessage]) -> str:
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return message.content if isinstance(message.content, str) else ""
+    return ""
+
+
+def _has_personal_statement(text: str) -> bool:
+    return any(
+        _FIRST_PERSON.search(sentence) and not _is_question_sentence(sentence)
+        for sentence in _sentences(text)
     )
-    if cities:
-        payload["preferred_cities"] = list(dict.fromkeys(cities))
-    if not payload:
-        return None
-    return StudentProfile.model_validate(payload)
 
 
 def extract_profile_node(state: AgentState) -> AgentState:
-    """Merge newly mentioned marks and preferences without overwriting prior values."""
-    existing = state.get("student_profile") or StudentProfile()
-    text = " ".join(
-        message.content
-        for message in state.get("messages", [])
-        if isinstance(message, HumanMessage) and isinstance(message.content, str)
-    )
+    """Apply facts from the newest student message only; earlier facts stay unless corrected."""
+    existing, issues = _profile_issues(state.get("student_profile") or StudentProfile())
+    text = _latest_human_text(state.get("messages", []))
+    # The previous turn's updated fields help resolve "Actually 150/200".
+    previous_updates = state.get("profile_updates", [])
 
-    extracted = _extract_profile_deterministically(text)
-    if extracted is None and LLM is not None:
-        try:
-            extracted = _invoke_with_provider_fallback(
-                lambda provider: provider.with_structured_output(StudentProfile),
-                [
-                    SystemMessage(content=(
-                        "Extract only student facts explicitly mentioned in the newest "
-                        "message. Preserve values already present in the current profile."
-                    )),
-                    HumanMessage(content=(
-                        f"Current profile: {existing.model_dump_json()}\n"
-                        f"Student message: {text}"
-                    )),
-                ]
-            )
-            if not isinstance(extracted, StudentProfile):
-                extracted = StudentProfile.model_validate(extracted)
-        except OpenAIError as error:
-            _disable_llm_after_provider_error(
-                f"All configured model providers failed ({type(error).__name__})."
-            )
-            extracted = None
-        except (ValueError, TypeError, RuntimeError):
-            extracted = None
+    updates, message_issues = _extract_profile_updates(text, existing, previous_updates)
+    issues += message_issues
+    if not updates and not issues and LLM is not None and _has_personal_statement(text):
+        updates = _llm_profile_updates(existing, text)
 
-    if extracted is None:
-        extracted = StudentProfile()
-
-    updates: dict[str, Any] = {}
-    for name in StudentProfile.model_fields:
-        new_value = getattr(extracted, name)
-        old_value = getattr(existing, name)
-        if name in {"preferred_fields", "preferred_cities"}:
-            if new_value:
-                combined = list(dict.fromkeys([*old_value, *new_value]))
-                if combined != old_value:
-                    updates[name] = combined
-        elif new_value is not None and (
-            old_value is None
-            or (name.endswith("_total") and old_value == StudentProfile.model_fields[name].default)
-        ):
-            updates[name] = new_value
-
-    merged = existing.model_copy(update=updates)
-    return {"student_profile": merged}
+    try:
+        merged = _merge_profile(existing, updates)
+    except ValueError:
+        merged, updates = existing, {}
+        issues.append("I could not save those details; please re-enter them.")
+    return {
+        "student_profile": merged,
+        "profile_updates": sorted(updates),
+        "profile_issues": issues,
+    }
 
 
 SYSTEM_PROMPT = """You are AdmitGuide, an admissions counselor.
-- Cite every factual prospectus claim as [Filename.pdf, Page X].
+- Answer prospectus questions only by calling search_prospectus; citations you
+  write yourself are never accepted.
 - If best evidence is missing or unsupported, return exactly: Not found in prospectus.
 - Never calculate merit manually; use the deterministic calculate_merit_tool.
 - Ask for missing matric, FSc, entry-test, preferences, or budget values.
@@ -308,25 +742,196 @@ SYSTEM_PROMPT = """You are AdmitGuide, an admissions counselor.
 """
 
 
-def router_agent_node(state: AgentState) -> AgentState:
-    """Bind tools, route the request, and produce a tool-call or direct response."""
-    messages = state.get("messages", [])
-    latest_human = next(
-        (message for message in reversed(messages) if isinstance(message, HumanMessage)),
-        None,
+_UNIVERSITY_PATTERNS = (
+    ("NUST", re.compile(r"\bnust\b", re.I)),
+    ("FAST-NUCES", re.compile(r"\bfast\b|\bnuces\b", re.I)),
+    ("COMSATS", re.compile(r"\bcomsats\b|\bcui\b", re.I)),
+    ("Air University", re.compile(r"\bair\s+university\b|\bau\b", re.I)),
+)
+_UNIVERSITY_FOR_TEST = {
+    "NET": "NUST", "NU": "FAST-NUCES", "NTS_NAT": "COMSATS", "AU_CBT": "Air University",
+}
+_TEST_DISPLAY = {"NET": "NET", "NU": "NU test", "NTS_NAT": "NTS-NAT", "AU_CBT": "AU CBT"}
+_REQUIRED_TEST = {university: test for test, university in _UNIVERSITY_FOR_TEST.items()}
+_HELP_TEXT = (
+    "I can calculate aggregates with the deterministic merit formulas and answer "
+    "questions from the university prospectus evidence for NUST, FAST-NUCES, "
+    "COMSATS and Air University."
+)
+
+
+def _format_percent(value: float) -> str:
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _mentioned_university(lowered: str) -> str | None:
+    found = [
+        (match.start(), name)
+        for name, pattern in _UNIVERSITY_PATTERNS
+        if (match := pattern.search(lowered))
+    ]
+    return min(found)[1] if found else None
+
+
+def _is_aggregate_request(lowered: str) -> bool:
+    if re.search(r"\baggregate\b", lowered):
+        return True
+    return bool(re.search(r"\bmerit\b", lowered)) and not re.search(
+        r"closing merit|merit list|merit cut|last merit|historical merit|cut-?off", lowered
     )
-    text = latest_human.content if latest_human and isinstance(latest_human.content, str) else ""
+
+
+def _is_question(text: str) -> bool:
+    return "?" in text or bool(re.match(
+        r"\s*(?:what|which|where|how|tell me|do you|did i|can you|could you|show)\b",
+        text, re.I,
+    ))
+
+
+def _score_text(obtained: float | None, total: float | None) -> str:
+    return f"{obtained:g}/{total:g}" if obtained is not None and total is not None else "not given"
+
+
+def _profile_summary(profile: StudentProfile) -> str:
+    fsc_label = "FSc Part-1" if profile.fsc_part1_only else "FSc"
+    test_label = _TEST_DISPLAY.get(profile.entry_test_type or "", "Entry test")
+    lines = [
+        f"- Matric: {_score_text(profile.matric_obtained, profile.matric_total)}",
+        f"- {fsc_label}: {_score_text(profile.fsc_obtained, profile.fsc_total)}",
+        f"- {test_label}: {_score_text(profile.entry_test_obtained, profile.entry_test_total)}",
+        f"- Preferred fields: {', '.join(profile.preferred_fields) or 'not given'}",
+        f"- Preferred cities: {', '.join(profile.preferred_cities) or 'not given'}",
+        "- Annual budget: "
+        + (f"PKR {profile.max_annual_budget_pkr:,}" if profile.max_annual_budget_pkr is not None
+           else "not given"),
+    ]
+    return "\n".join(lines)
+
+
+def _memory_reply(text: str, profile: StudentProfile) -> str | None:
+    """Answer questions about facts the student already gave, from saved state only."""
+    lowered = text.lower()
+    if not _is_question(text) or not re.search(
+        r"\b(?:did i|have i|i gave|i told|i said|i mentioned|i entered|saved|remember"
+        r"|my profile|what (?:is|are|was|were) my)\b",
+        lowered,
+    ):
+        return None
+    if re.search(r"\bcit(?:y|ies)\b", lowered):
+        cities = ", ".join(profile.preferred_cities)
+        return (f"You told me your preferred city is {cities}." if cities
+                else "You have not told me a preferred city yet.")
+    if re.search(r"\b(?:field|fields|subject|discipline|programme preference)\b", lowered):
+        fields = ", ".join(profile.preferred_fields)
+        return (f"You told me your preferred field is {fields}." if fields
+                else "You have not told me a preferred field yet.")
+    if re.search(r"\b(?:budget|afford)\b", lowered):
+        budget = profile.max_annual_budget_pkr
+        return (f"You told me your maximum annual budget is PKR {budget:,}." if budget is not None
+                else "You have not told me an annual budget yet.")
+    return f"Here is the profile I have saved for you:\n{_profile_summary(profile)}"
+
+
+def _percentage_reply(lowered: str, profile: StudentProfile) -> str | None:
+    if not re.search(r"\bpercent(?:age)?\b", lowered) or _is_aggregate_request(lowered):
+        return None
+    targets = []
+    if re.search(r"\bmatric|\bssc\b", lowered):
+        targets.append(("Matric", profile.matric_obtained, profile.matric_total))
+    if re.search(r"\bf\.?sc\b|\bhssc\b|\bintermediate\b", lowered):
+        targets.append(("FSc", profile.fsc_obtained, profile.fsc_total))
+    if re.search(r"\b(?:entry test|test|net|nu|nts|nat|cbt)\b", lowered):
+        targets.append(("Entry-test", profile.entry_test_obtained, profile.entry_test_total))
+    if not targets:
+        return None
+    lines = []
+    for label, obtained, total in targets:
+        try:
+            value = calculate_percentage(obtained, total, label)
+        except MeritValidationError:
+            lines.append(f"I don't have valid {label} marks yet. Please share them with the total.")
+            continue
+        lines.append(f"Your {label} percentage is {_format_percent(value)} ({obtained:g}/{total:g}).")
+    return "\n".join(lines)
+
+
+def _friendly_merit_error(university: str, raw: str) -> str:
+    """Turn a merit-tool error into a student-facing message without the agent retry hint."""
+    detail = raw.strip()
+    for prefix in ("Merit calculation failed:", "Programme ranking failed:"):
+        if detail.startswith(prefix):
+            detail = detail[len(prefix):].strip()
+    detail = detail.split(" No value was guessed")[0].strip()
+    detail = detail.replace("the student's", "your")
+    return (
+        f"I couldn't calculate your {university} aggregate. {detail} "
+        "Please check or correct this information and ask again."
+    )
+
+
+def _aggregate_reply(lowered: str, profile: StudentProfile) -> str:
+    university = _mentioned_university(lowered) or _UNIVERSITY_FOR_TEST.get(
+        profile.entry_test_type or ""
+    )
+    if university is None:
+        return ("Which university should I calculate the aggregate for: NUST, "
+                "FAST-NUCES, COMSATS or Air University?")
+    required_test = _TEST_DISPLAY[_REQUIRED_TEST[university]]
+    missing = []
+    if profile.matric_obtained is None:
+        missing.append("Matric marks (e.g. 990/1100)")
+    if profile.fsc_obtained is None:
+        missing.append("FSc Part-1 marks with total" if profile.fsc_part1_only
+                       else "FSc marks (e.g. 990/1100)")
+    if profile.entry_test_obtained is None or profile.entry_test_total is None:
+        missing.append(f"{required_test} score with total")
+    if missing:
+        return f"To calculate your {university} aggregate I still need: {', '.join(missing)}."
+    result = calculate_merit_tool.invoke({"university": university, "profile": profile.model_dump()})
+    if isinstance(result, (int, float)) and not isinstance(result, bool):
+        return f"{university} aggregate: {float(result):.2f}%"
+    return _friendly_merit_error(university, str(result))
+
+
+def _deterministic_reply(
+    text: str,
+    profile: StudentProfile,
+    updates: list[str],
+    issues: list[str],
+) -> str | None:
+    """Replies that must not depend on an LLM: safety, validation, arithmetic, memory."""
+    lowered = text.lower()
+    if requests_admission_promise(text):
+        return ADMISSION_REFUSAL
+    if issues:
+        saved = f"\n\nI saved the other details:\n{_profile_summary(profile)}" if updates else ""
+        return "Please check these details:\n" + "\n".join(f"- {i}" for i in issues) + saved
+    percentage = _percentage_reply(lowered, profile)
+    if percentage:
+        return percentage
+    if _is_aggregate_request(lowered):
+        return f"{_aggregate_reply(lowered, profile)}\n\n{NON_BINDING_DISCLAIMER}"
+    memory = _memory_reply(text, profile)
+    if memory:
+        return memory
+    if updates and not _is_question(text):
+        return f"Thanks, I saved your details:\n{_profile_summary(profile)}"
+    return None
+
+
+def router_agent_node(state: AgentState) -> AgentState:
+    """Answer deterministic intents locally, otherwise ask the LLM or search the prospectus."""
+    messages = state.get("messages", [])
+    text = _latest_human_text(messages)
     lowered = text.lower()
     profile = state.get("student_profile") or StudentProfile()
-    aggregate_requested = "aggregate" in lowered or "merit" in lowered
-    aggregate_ready = aggregate_requested and all(
-        value is not None
-        for value in (
-            profile.matric_obtained,
-            profile.fsc_obtained,
-            profile.entry_test_obtained,
-        )
+
+    reply = _deterministic_reply(
+        text, profile, state.get("profile_updates", []), state.get("profile_issues", [])
     )
+    if reply is not None:
+        return {"messages": [AIMessage(content=reply)], "reply_kind": "deterministic"}
 
     if LLM is not None:
         try:
@@ -334,8 +939,9 @@ def router_agent_node(state: AgentState) -> AgentState:
                 lambda provider: provider.bind_tools(BOUND_TOOLS),
                 [SystemMessage(content=SYSTEM_PROMPT), *messages],
             )
-            if isinstance(response, AIMessage) and not aggregate_ready:
-                return {"messages": [response]}
+            if isinstance(response, AIMessage):
+                kind = "tool" if response.tool_calls else "llm"
+                return {"messages": [response], "reply_kind": kind}
         except OpenAIError as error:
             _disable_llm_after_provider_error(
                 f"All configured model providers failed ({type(error).__name__})."
@@ -343,77 +949,35 @@ def router_agent_node(state: AgentState) -> AgentState:
         except (ValueError, TypeError, RuntimeError):
             pass
 
-    if aggregate_ready:
-        university = "FAST-NUCES" if "fast" in lowered else (
-            "NUST" if "nust" in lowered else "COMSATS" if "comsats" in lowered else "Air University"
-        )
-        result = calculate_merit_tool.invoke(
-            {"university": university, "profile": profile.model_dump()}
-        )
-        if isinstance(result, (int, float)):
-            answer = f"{university} aggregate: {float(result):.2f}%"
-        else:
-            answer = str(result).strip()
-        if not answer:
-            answer = "I couldn't calculate the aggregate from the current profile."
-        return {"messages": [AIMessage(
-            content=f"{answer}\n\n{NON_BINDING_DISCLAIMER}"
-        )]}
-
     # Deterministic local fallback keeps the graph usable without provider credentials.
-    if any(word in lowered for word in ("guarantee", "100%", "definitely get")):
-        return {"messages": [AIMessage(content=(
-            "I cannot guarantee admission or promise a definite outcome. "
-            "Admission decisions depend on official selection criteria."
-        ))]}
-
-    if "aggregate" in lowered or "merit" in lowered:
-        university = "FAST-NUCES" if "fast" in lowered else (
-            "NUST" if "nust" in lowered else "COMSATS" if "comsats" in lowered else "Air University"
-        )
-        return {"messages": [AIMessage(
-            content="",
-            tool_calls=[{
-                "name": "calculate_merit_tool",
-                "args": {"university": university, "profile": profile.model_dump()},
-                "id": "calculate_merit",
-                "type": "tool_call",
-            }],
-        )]}
-
-    if any(word in lowered for word in ("fee", "prospectus", "program", "underwater", "gilgit")):
-        university = next(
-            (
-                name
-                for name in ("NUST", "FAST-NUCES", "COMSATS", "Air University")
-                if name.lower() in lowered
-            ),
-            "FAST-NUCES" if "fast" in lowered else None,
-        )
-        return {"messages": [AIMessage(
-            content="",
-            tool_calls=[{
-                "name": "search_prospectus",
-                "args": {"query": text, "university": university},
-                "id": "search_prospectus",
-                "type": "tool_call",
-            }],
-        )]}
-
-    missing_profile = (
+    personal_assessment = re.search(
+        r"\b(?:am i|i am|i'm|my)\b.{0,40}\b(?:eligib\w*|chances?)\b"
+        r"|\brecommend\w*\b.{0,40}\b(?:me|for me)\b"
+        r"|\b(?:can|could|should) i (?:get|apply)\b",
+        lowered,
+    )
+    if personal_assessment and (
         profile.matric_obtained is None
         or profile.fsc_obtained is None
         or profile.entry_test_obtained is None
-    )
-    if missing_profile:
+    ):
         return {"messages": [AIMessage(content=(
             "Please share your matric marks, FSc marks, and entry-test score "
             "(with totals) so I can assess options accurately."
-        ))]}
+        ))], "reply_kind": "deterministic"}
+    if re.fullmatch(r"\s*(?:hi|hello|hey|salam|assalam[- ]?o[- ]?alaikum)\W*", lowered):
+        return {"messages": [AIMessage(content=_HELP_TEXT)], "reply_kind": "deterministic"}
 
-    return {"messages": [AIMessage(content=(
-        "I can help with university programmes, fees, and historical merit using prospectus evidence."
-    ))]}
+    # Closed world: every other question is answered only from retrieved evidence.
+    return {"messages": [AIMessage(
+        content="",
+        tool_calls=[{
+            "name": "search_prospectus",
+            "args": {"query": text, "university": _mentioned_university(lowered)},
+            "id": "search_prospectus",
+            "type": "tool_call",
+        }],
+    )], "reply_kind": "tool"}
 
 
 tool_node = ToolNode(BOUND_TOOLS)
@@ -428,8 +992,68 @@ def route_after_router(state: AgentState) -> str:
     return "safety_guardrail_node"
 
 
+_SOURCE_PASSAGE_RE = re.compile(
+    r"Source: (\[[^\[\]\n]+\])\n(.*?)(?=\n\nSource: \[|\Z)", re.DOTALL
+)
+_ELIGIBILITY_TOPIC_RE = re.compile(
+    r"\bmerit\b|\baggregate\b|\beligib|\brecommend|\bchances?\b", re.IGNORECASE
+)
+
+
+def _canonical_citation(source: str, page: str) -> str:
+    return f"[{source.strip()}, Page {page.strip()}]"
+
+
+def _verified_evidence(output: str) -> tuple[str, list[str]] | None:
+    """Return (passages, citations) from one search_prospectus output, or None.
+
+    Only passages whose citation is well formed (.pdf or .txt, positive page) and
+    listed by the retriever are kept. Empty, malformed or "found": false output
+    gives None, which becomes the exact fallback.
+    """
+    try:
+        parsed = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("found") is not True:
+        return None
+    context, listed = parsed.get("answer_context"), parsed.get("citations")
+    if not isinstance(context, str) or not isinstance(listed, list):
+        return None
+    listed_set = {c for c in listed if isinstance(c, str) and is_valid_citation(c)}
+    passages: list[str] = []
+    citations: list[str] = []
+    for citation, body in _SOURCE_PASSAGE_RE.findall(context):
+        if citation in listed_set and body.strip():
+            passages.append(f"Source: {citation}\n{body.strip()}")
+            if citation not in citations:
+                citations.append(citation)
+    return ("\n\n".join(passages), citations) if passages else None
+
+
+def _checked_llm_answer(answer: str, evidence: set[str]) -> tuple[str, list[str]]:
+    """Accept LLM text only when every citation it gives is in this turn's evidence.
+
+    Uncited LLM text is accepted only as a question back to the student; a
+    factual answer without verified evidence becomes the exact fallback.
+    """
+    cited = [_canonical_citation(*m) for m in CITATION_LIKE_RE.findall(answer)]
+    if cited:
+        if all(c in evidence and is_valid_citation(c) for c in cited):
+            return answer, list(dict.fromkeys(cited))
+        return FALLBACK, []
+    if answer.rstrip().endswith("?"):
+        return answer, []
+    return FALLBACK, []
+
+
 def safety_guardrail_node(state: AgentState) -> AgentState:
-    """Scrub guarantees, enforce the closed-world fallback, and attach disclaimer."""
+    """Ground the answer in this turn's evidence, scrub promises, attach the disclaimer.
+
+    Only messages from the current turn are inspected, so tool output from an
+    earlier turn can never become this turn's answer. Deterministic replies
+    (merit, memory, validation) pass through unchanged.
+    """
     messages = state.get("messages", [])
     latest_user_index = next(
         (
@@ -440,110 +1064,83 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
         0,
     )
     turn_messages = messages[latest_user_index:]
-    answer = ""
+    current_text = _latest_human_text(turn_messages)
+
+    draft = ""
     for message in reversed(turn_messages):
         if isinstance(message, AIMessage) and message.content:
-            answer = str(message.content)
+            draft = str(message.content)
             break
 
-    tool_outputs: list[str] = []
+    call_args: dict[str, dict[str, Any]] = {}
     for message in turn_messages:
-        if isinstance(message, ToolMessage):
-            tool_outputs.append(str(message.content))
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                call_args[call.get("id") or ""] = call.get("args", {})
+    tool_messages = [m for m in turn_messages if isinstance(m, ToolMessage)]
 
-    current_text = next(
-        (
-            str(message.content)
-            for message in reversed(turn_messages)
-            if isinstance(message, HumanMessage)
-        ),
-        "",
-    )
-    lowered = current_text.lower()
-
-    if tool_outputs:
-        last_output = tool_outputs[-1]
-        university = "University"
-        for message in reversed(messages):
-            if not isinstance(message, AIMessage):
-                continue
-            for call in reversed(message.tool_calls):
-                if call.get("name") == "calculate_merit_tool":
-                    university = call.get("args", {}).get("university", university)
-                    break
-            if university != "University":
-                break
-        try:
-            parsed = json.loads(last_output)
-            if isinstance(parsed, dict):
-                if parsed.get("found") is False or parsed.get("answer_context") == "Not found in prospectus.":
-                    answer = "Not found in prospectus."
-                elif parsed.get("answer_context"):
-                    answer = str(parsed["answer_context"])
-            elif isinstance(parsed, (int, float)):
-                answer = f"{university} aggregate: {float(parsed):.2f}%"
-        except json.JSONDecodeError:
-            try:
-                numeric = float(last_output)
-                answer = f"{university} aggregate: {numeric:.2f}%"
-            except ValueError:
-                if "Not found in prospectus." in last_output:
-                    answer = "Not found in prospectus."
-                elif last_output:
-                    answer = last_output
-
-    guarantee_patterns = (
-        r"\bguaranteed admission\b",
-        r"\bdefinitely get in\b",
-        r"\b100%\s*(?:chance|guarantee)\b",
-    )
-    scrubbed = answer
-    for pattern in guarantee_patterns:
-        scrubbed = re.sub(pattern, "admission is not guaranteed", scrubbed, flags=re.I)
-    answer = scrubbed
-
-    guarantee_request = any(
-        phrase in lowered
-        for phrase in ("guaranteed admission", "definitely get in", "100% chance", "guarantee")
-    )
-    if guarantee_request:
-        answer = (
-            "I cannot guarantee admission or promise a definite outcome. "
-            "Admission decisions depend on official selection criteria."
-        )
+    evidence: dict[str, None] = {}
+    for message in tool_messages:
+        if message.name == "search_prospectus" and getattr(message, "status", "") != "error":
+            verified = _verified_evidence(str(message.content))
+            if verified:
+                evidence.update(dict.fromkeys(verified[1]))
 
     citations: list[str] = []
-    for source in [answer, *tool_outputs]:
-        for match in CITATION_RE.findall(source):
-            citation = f"[{match[0]}, Page {match[1].strip()}]"
-            if citation not in citations:
-                citations.append(citation)
+    if tool_messages:
+        last = tool_messages[-1]
+        output = str(last.content or "")
+        failed = getattr(last, "status", "") == "error"
+        university = str(call_args.get(last.tool_call_id, {}).get("university") or "University")
+        if last.name == "calculate_merit_tool":
+            try:
+                if failed:
+                    raise ValueError(output)
+                answer = f"{university} aggregate: {float(output):.2f}%"
+            except ValueError:
+                answer = _friendly_merit_error(
+                    university, output if output.strip() and not failed
+                    else "The calculation did not return a result."
+                )
+        elif last.name == "recommend_programmes_tool":
+            # No cited candidate builder exists yet, so ranking output is never shown.
+            answer = (
+                "I couldn't rank programmes from the supplied evidence. "
+                + output.split(":", 1)[-1].split(" No value was guessed")[0].strip()
+                if output.startswith("Programme ranking failed:")
+                else FALLBACK
+            )
+        else:
+            verified = None if failed else _verified_evidence(output)
+            answer, citations = verified if verified else (FALLBACK, [])
+    elif state.get("reply_kind") == "llm":
+        answer, citations = _checked_llm_answer(draft, set(evidence))
+    else:
+        answer = draft
 
-    if lowered and any(word in lowered for word in ("fee", "gilgit", "underwater", "robotics")):
-        if not citations and "Not found in prospectus." not in answer:
-            answer = "Not found in prospectus."
+    if not answer.strip():
+        answer = FALLBACK
 
-    merits_mentioned = any(
-        word in lowered or word in answer.lower()
-        for word in ("merit", "aggregate", "eligibility", "recommend")
+    guarantee_request = requests_admission_promise(current_text)
+    if guarantee_request or implies_admission_promise(answer):
+        answer, citations = ADMISSION_REFUSAL, []
+
+    eligibility_topic = bool(
+        _ELIGIBILITY_TOPIC_RE.search(current_text) or _ELIGIBILITY_TOPIC_RE.search(answer)
     )
-    disclaimer = NON_BINDING_DISCLAIMER
-    attach_disclaimer = merits_mentioned or guarantee_request
-    if attach_disclaimer and "non-binding" not in answer.lower():
-        answer = f"{answer.rstrip()}\n\n{disclaimer}"
+    # The exact fallback is returned alone, never with a disclaimer appended.
+    if (
+        answer != FALLBACK
+        and (eligibility_topic or guarantee_request)
+        and "non-binding" not in answer.lower()
+    ):
+        answer = f"{answer.rstrip()}\n\n{NON_BINDING_DISCLAIMER}"
 
     profile = state.get("student_profile") or StudentProfile()
-    recommendations = state.get("latest_recommendations", [])
-    response = CounselorResponse(
-        reply_markdown=answer,
-        updated_profile=profile,
-        recommendations=recommendations,
-        citations=citations,
-        safety_disclaimer_attached=attach_disclaimer,
-    )
     return {
         "latest_citations": citations,
-        "latest_recommendations": recommendations,
+        # Recommendations are per turn; none are produced until cited candidates exist.
+        "latest_recommendations": [],
         "messages": [AIMessage(content=answer)],
         "student_profile": profile,
     }
@@ -565,37 +1162,46 @@ def build_graph() -> Any:
     )
     builder.add_edge("tools", "safety_guardrail_node")
     builder.add_edge("safety_guardrail_node", END)
-    return builder.compile(checkpointer=InMemorySaver())
+    # Our own Pydantic models are stored in the checkpoint; allow exactly these.
+    serde = JsonPlusSerializer(allowed_msgpack_modules=[
+        ("src.schemas", "StudentProfile"),
+        ("src.schemas", "ProgramRecommendation"),
+    ])
+    return builder.compile(checkpointer=InMemorySaver(serde=serde))
 
 
 GRAPH = build_graph()
 
 
-def run_counselor_turn(user_message: str, thread_id: str) -> CounselorResponse:
-    """Public UI entrypoint. State is persisted per thread_id by InMemorySaver."""
+def run_counselor_turn(
+    user_message: str,
+    thread_id: str,
+    profile: StudentProfile | None = None,
+) -> CounselorResponse:
+    """Public UI entrypoint. State is persisted per thread_id by InMemorySaver.
+
+    ``profile`` is optional. The UI passes its sidebar profile so that manual
+    edits reach the agent; facts in ``user_message`` are applied on top of it.
+    Without it, the profile saved for ``thread_id`` is used.
+    """
     config = {
         "configurable": {"thread_id": thread_id},
         "metadata": {"thread_id": thread_id},
     }
-    result = GRAPH.invoke(
-        {"messages": [HumanMessage(content=user_message)]},
-        config=config,
-    )
+    inputs: dict[str, Any] = {"messages": [HumanMessage(content=user_message)]}
+    if profile is not None:
+        if not isinstance(profile, StudentProfile):
+            raise TypeError("profile must be a StudentProfile.")
+        inputs["student_profile"] = profile
+    result = GRAPH.invoke(inputs, config=config)
     profile = result.get("student_profile") or StudentProfile()
-    citations = result.get("latest_citations", [])
-
-    answer = ""
-    for message in reversed(result.get("messages", [])):
-        if isinstance(message, AIMessage) and message.content:
-            answer = str(message.content)
-            break
-
-    extracted_citations: list[str] = []
-    for match in CITATION_RE.findall(answer):
-        citation = f"[{match[0]}, Page {match[1].strip()}]"
-        if citation not in extracted_citations:
-            extracted_citations.append(citation)
-    citations = list(dict.fromkeys([*citations, *extracted_citations]))
+    # The guardrail always writes this turn's final message last; reading only that
+    # message means a failed turn can never return an earlier turn's answer.
+    messages = result.get("messages", [])
+    final = messages[-1] if messages else None
+    answer = str(final.content) if isinstance(final, AIMessage) and final.content else FALLBACK
+    # Only citations the guardrail verified against this turn's evidence are returned.
+    citations = list(dict.fromkeys(result.get("latest_citations", [])))
 
     recommendations = result.get("latest_recommendations", [])
     disclaimer_attached = "non-binding" in answer.lower()
