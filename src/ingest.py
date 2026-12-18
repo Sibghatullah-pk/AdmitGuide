@@ -18,6 +18,37 @@ from src.retriever import model_cache_dir
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 COLLECTION_NAME = "admitguide_prospectus"
 STAGING_COLLECTION_NAME = f"{COLLECTION_NAME}__staging"
+BACKUP_COLLECTION_NAME = f"{COLLECTION_NAME}__previous"
+
+
+def _collection_or_none(client, name):
+    try:
+        return client.get_collection(name)
+    except Exception:
+        return None
+
+
+def _swap_in_staging(client, staging) -> None:
+    """Make ``staging`` the live collection; on any failure keep the previous one live.
+
+    The previous collection is renamed to a backup first and deleted only after the
+    staging collection has the live name, so no step leaves the app without an index.
+    """
+    previous = _collection_or_none(client, COLLECTION_NAME)
+    if _collection_or_none(client, BACKUP_COLLECTION_NAME) is not None:
+        client.delete_collection(BACKUP_COLLECTION_NAME)
+    try:
+        if previous is not None:
+            previous.modify(name=BACKUP_COLLECTION_NAME)
+        staging.modify(name=COLLECTION_NAME)
+    except Exception:
+        if previous is not None and _collection_or_none(client, COLLECTION_NAME) is None:
+            previous.modify(name=COLLECTION_NAME)
+        if _collection_or_none(client, STAGING_COLLECTION_NAME) is not None:
+            client.delete_collection(STAGING_COLLECTION_NAME)
+        raise
+    if previous is not None:
+        client.delete_collection(BACKUP_COLLECTION_NAME)
 
 UNIVERSITIES = {
     "NUST": ["nust"],
@@ -117,6 +148,11 @@ def ingest_pdf_directory(
         path=str(persist_dir)
     )
 
+    # A run that stopped between the two renames leaves only the backup: restore it.
+    if (_collection_or_none(client, COLLECTION_NAME) is None
+            and _collection_or_none(client, BACKUP_COLLECTION_NAME) is not None):
+        client.get_collection(BACKUP_COLLECTION_NAME).modify(name=COLLECTION_NAME)
+
     # Build into a staging collection first. The live collection is replaced only
     # after every chunk is embedded, so a failed run (for example a missing model)
     # leaves the previous index intact, and a rerun never duplicates records.
@@ -159,11 +195,7 @@ def ingest_pdf_directory(
         client.delete_collection(STAGING_COLLECTION_NAME)
         raise
 
-    try:
-        client.delete_collection(COLLECTION_NAME)
-    except Exception:
-        pass
-    collection.modify(name=COLLECTION_NAME)
+    _swap_in_staging(client, collection)
 
     print(f"\nPDF files processed: {len(pdf_files)}")
     print(f"Pages extracted: {len(documents)}")

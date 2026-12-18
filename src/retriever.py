@@ -68,6 +68,10 @@ GENERIC_QUERY_TERMS = {
     "answer",
     "what",
     "which",
+    # Words that name the kind of answer wanted, like "criteria" above. Passages
+    # say "need to have" or "must" as often as "required".
+    "requirement",
+    "requirements",
 }
 
 UNIVERSITY_ALIASES = {
@@ -114,9 +118,14 @@ def cosine_similarity_from_score(score: Optional[float]) -> Optional[float]:
     similarity is ``1 + ln(score)``. Comparing the raw score with 0.72 would
     accept passages down to a cosine similarity of about 0.67.
     """
-    if score is None or score <= 0:
+    if score is None or not math.isfinite(score) or score <= 0:
         return None
-    return 1.0 + math.log(score)
+    similarity = 1.0 + math.log(score)
+    # Cosine similarity lies in [-1, 1]; anything else means the score is not
+    # what this conversion assumes, so the passage is not trusted.
+    if not math.isfinite(similarity) or not -1.0 - 1e-6 <= similarity <= 1.0 + 1e-6:
+        return None
+    return similarity
 
 
 def normalize_university(university: str) -> Optional[str]:
@@ -132,21 +141,82 @@ UNIVERSITY_NAME_TERMS = {
 }
 
 
+# Short domain terms that the six-letter word rule misses. Each entry is
+# (pattern that finds the term in the query, pattern the passage must contain).
+# Acronyms that are also English words (NET, ACT, SAT, AI) count only in capitals.
+_DOMAIN_TERMS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
+    (re.compile(query_pattern), re.compile(passage_pattern))
+    for query_pattern, passage_pattern in (
+        (r"(?i)\b(?:fees?|tuition|charges?|dues)\b", r"(?i)\b(?:fees?|tuition|charges|dues)\b"),
+        (r"\bNET\b", r"\bNET\b|(?i:nust\s+entry\s+test)"),
+        (r"(?i)\bnts\b", r"\bNTS\b|(?i:national\s+testing\s+service)"),
+        (r"(?i)\bnat\b", r"\bNAT\b|(?i:national\s+aptitude\s+test)"),
+        (r"(?i)\bcbt\b", r"\bCBT\b|(?i:computer[\s-]+based\s+test)"),
+        (r"(?i)\bcs\b", r"\bCS\b|(?i:computer\s+science)"),
+        (r"\bAI\b", r"\bAI\b|(?i:artificial\s+intelligence)"),
+        (r"(?i)\bmbbs\b", r"(?i)\bmbbs\b"),
+        (r"(?i)\bbba\b", r"\bBBA\b|(?i:business\s+administration)"),
+        (r"(?i)\bf\.?\s?sc\b", r"(?i)\bf\.?\s?sc\b|\bHSSC\b|intermediate"),
+        (r"(?i)\bmatric\b", r"(?i)\bmatric|\bSSC\b"),
+        (r"(?i)\becat\b", r"(?i)\becat\b"),
+        (r"(?i)\bmdcat\b", r"(?i)\bmdcat\b"),
+        (r"\bSAT\b", r"\bSAT\b"),
+        (r"\bACT\b", r"\bACT\b"),
+    )
+)
+# Capitalised tokens that never name the subject on their own.
+_NON_SUBJECT_ACRONYMS = {"BS", "MS", "BSC", "MSC", "PHD", "UG", "PG", "PKR", "RS", "USD"}
+_KNOWN_ACRONYMS = {"NET", "NTS", "NAT", "CBT", "CS", "AI", "MBBS", "BBA", "FSC", "ECAT",
+                   "MDCAT", "SAT", "ACT"}
+
+
+def _domain_patterns(query: str, ignored_terms: frozenset[str]) -> list[re.Pattern[str]]:
+    """Short subject terms (NET, NTS, CBT, CS, fee, other acronyms) named in ``query``."""
+    patterns = [passage for trigger, passage in _DOMAIN_TERMS if trigger.search(query)]
+    for acronym in sorted(set(re.findall(r"\b[A-Z]{2,6}\b", query))):
+        lowered = acronym.lower()
+        if (acronym in _KNOWN_ACRONYMS or acronym in _NON_SUBJECT_ACRONYMS
+                or lowered in ignored_terms):
+            continue
+        patterns.append(re.compile(rf"(?i)\b{re.escape(acronym)}\b"))
+    return patterns
+
+
+def _passage_about_subject(
+    query: str, passage: str, ignored_terms: frozenset[str] = frozenset()
+) -> bool:
+    """A single passage must name every short subject term of the query.
+
+    This drops passages that only share the topic area, such as a course table
+    returned for a fee question or eligibility rules returned for a CBT question.
+    University names are never required here: the metadata filter, or the check
+    over all kept passages, decides the university.
+    """
+    ignored = ignored_terms | frozenset(UNIVERSITY_NAME_TERMS)
+    return all(pattern.search(passage) for pattern in _domain_patterns(query, ignored))
+
+
+def _subject_patterns(query: str, ignored_terms: frozenset[str]) -> list[re.Pattern[str]]:
+    """Patterns the kept passages together must match to answer the query."""
+    patterns = _domain_patterns(query, ignored_terms)
+    for term in re.findall(r"\b[a-zA-Z]{6,}\b", query):
+        lowered = term.lower()
+        if lowered not in GENERIC_QUERY_TERMS and lowered not in ignored_terms:
+            patterns.append(re.compile(re.escape(_stem(lowered)), re.IGNORECASE))
+    return patterns
+
+
 def _context_covers_query(
     query: str, context: str, ignored_terms: frozenset[str] = frozenset()
 ) -> bool:
-    """Reject retrieved passages that omit the query's specific subject terms.
+    """True when ``context`` mentions every subject term of ``query``.
 
-    Terms are compared by a light stem, so "requirement" matches "required" and
-    "robotics" matches "robotic", while an absent subject ("underwater") still fails.
+    Long words (six letters or more, not generic) are compared by a light stem,
+    so "requirement" matches "required" while an absent subject ("underwater")
+    fails. Short domain terms such as NET, NTS, NAT, CBT, CS and "fee" are
+    matched as words or by their expansion ("National Aptitude Test").
     """
-    required_terms = {
-        _stem(term.lower())
-        for term in re.findall(r"\b[a-zA-Z]{6,}\b", query)
-        if term.lower() not in GENERIC_QUERY_TERMS and term.lower() not in ignored_terms
-    }
-    lowered_context = context.lower()
-    return all(term in lowered_context for term in required_terms)
+    return all(pattern.search(context) for pattern in _subject_patterns(query, ignored_terms))
 
 
 _SUFFIXES = ("ments", "ment", "ings", "ing", "ions", "ion", "ies", "es", "ed", "s")
@@ -244,6 +314,7 @@ def search_prospectus(
 
     results = retriever.retrieve(query.strip())
 
+    ignored = frozenset(UNIVERSITY_NAME_TERMS) if university_name else frozenset()
     relevant_context = []
     citations = []
 
@@ -263,6 +334,11 @@ def search_prospectus(
 
         citation = f"[{source_file}, Page {page_label}]"
 
+        # Each passage must name the query's short subject terms on its own; a
+        # passage that only shares the topic area is dropped.
+        if not _passage_about_subject(query, result.node.get_content(), ignored):
+            continue
+
         relevant_context.append(
             f"Source: {citation}\n"
             f"{result.node.get_content()}"
@@ -279,7 +355,6 @@ def search_prospectus(
         )
 
     answer_context = "\n\n".join(relevant_context)
-    ignored = frozenset(UNIVERSITY_NAME_TERMS) if university_name else frozenset()
     if not _context_covers_query(query, answer_context, ignored):
         return RetrievalResult(
             found=False,

@@ -9,3 +9,4 @@ llama-index-embeddings-huggingface
 sentence-transformers
 python-dotenv
 pypdf>=5.0
+langchain-openai>=1.8,<2

@@ -331,7 +331,9 @@ class _FakeLLM:
     "NUST tuition is PKR 1. [NUST_Fees_2026.pdf, Page 2]",
     "NUST tuition is PKR 1.",
 ])
-def test_llm_answer_without_retrieved_evidence_is_rejected(monkeypatch, reply):
+def test_llm_answer_without_retrieved_evidence_is_rejected(monkeypatch, retrieval, reply):
+    # Retrieval finds no evidence (stubbed, so the result does not depend on ./chroma_db).
+    retrieval(RetrievalResult(found=False, answer_context=FALLBACK, citations=[]))
     monkeypatch.setattr(agent, "LLM", _FakeLLM(reply))
     (response,) = _turns("What is the NUST tuition fee?")
     assert response.reply_markdown == FALLBACK

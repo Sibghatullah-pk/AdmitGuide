@@ -10,7 +10,9 @@ from typing import Annotated, Any, Sequence, TypedDict
 
 from dotenv import load_dotenv
 
-load_dotenv(override=True)
+# Explicit environment settings (for example the offline test configuration)
+# win over .env; .env only fills in what is not already set.
+load_dotenv(override=False)
 
 from langchain_core.messages import (
     AIMessage,
@@ -162,7 +164,18 @@ class AgentState(TypedDict, total=False):
     reply_kind: str
 
 
+def llm_disabled() -> bool:
+    """ADMITGUIDE_OFFLINE=1 turns every live model provider off (used by unit tests)."""
+    return os.getenv("ADMITGUIDE_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
+
+
+# The OpenAI client retries rate limits (429) and server errors with backoff.
+LLM_MAX_RETRIES = 4
+
+
 def _build_llm_providers() -> list[tuple[str, Any]]:
+    if llm_disabled():
+        return []
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -184,6 +197,7 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
                 base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
                 model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
                 temperature=0,
+                max_retries=LLM_MAX_RETRIES,
             ),
         ))
 
@@ -194,8 +208,10 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
             ChatOpenAI(
                 api_key=groq_key,
                 base_url="https://api.groq.com/openai/v1",
-                model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                # llama-3.3-70b-versatile is no longer served by Groq (404, Dec 2026).
+                model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
                 temperature=0,
+                max_retries=LLM_MAX_RETRIES,
             ),
         ))
 
@@ -206,6 +222,7 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
                 api_key=openai_key,
                 model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 temperature=0,
+                max_retries=LLM_MAX_RETRIES,
             ),
         ))
     return providers
@@ -223,12 +240,46 @@ NON_BINDING_DISCLAIMER = (
 )
 
 
+class ProvidersUnusableError(OpenAIError):
+    """Every configured provider failed for a reason a retry cannot fix."""
+
+
 def _disable_llm_after_provider_error(reason: str) -> None:
     global ACTIVE_LLM_PROVIDER, LLM
     if LLM is not None:
         logger.warning("%s Using local deterministic fallback.", reason)
     LLM = None
     ACTIVE_LLM_PROVIDER = "Local deterministic fallback"
+
+
+def _handle_provider_failure(error: OpenAIError) -> None:
+    """Turn the model off only for permanent failures; otherwise just this turn is local.
+
+    A rate limit, timeout or one malformed tool call must not switch the model
+    off for every later turn of the session.
+    """
+    if isinstance(error, ProvidersUnusableError) or _is_permanent_provider_error(error):
+        _disable_llm_after_provider_error(
+            f"All configured model providers failed ({type(error).__name__})."
+        )
+    else:
+        logger.warning("Model request failed (%s); answering this turn locally.",
+                       type(error).__name__)
+
+
+# Configured providers that failed for a reason a retry cannot fix (bad key, no
+# access, unknown model, no credit). They are skipped for the rest of the process.
+_UNUSABLE_PROVIDERS: set[str] = set()
+
+
+def _is_permanent_provider_error(error: Exception) -> bool:
+    status = getattr(error, "status_code", None)
+    if status in (401, 403, 404):
+        return True
+    detail = str(getattr(error, "body", "") or error).lower()
+    return status == 429 and any(
+        marker in detail for marker in ("insufficient_quota", "credit_balance", "no credits")
+    )
 
 
 def _invoke_with_provider_fallback(
@@ -240,16 +291,26 @@ def _invoke_with_provider_fallback(
 
     if LLM is None:
         return None
-    providers = LLM_PROVIDERS if LLM is _INITIAL_LLM else [("Configured", LLM)]
+    configured = LLM is _INITIAL_LLM
+    providers = LLM_PROVIDERS if configured else [("Configured", LLM)]
     last_error: OpenAIError | None = None
     for name, provider in providers:
+        if configured and name in _UNUSABLE_PROVIDERS:
+            continue
         try:
             response = runnable_factory(provider).invoke(inputs)
             ACTIVE_LLM_PROVIDER = name
             return response
         except OpenAIError as error:
-            logger.warning("%s provider request failed; trying the next provider.", name)
+            logger.warning("%s provider request failed (%s); trying the next provider.",
+                           name, type(error).__name__)
+            if configured and _is_permanent_provider_error(error):
+                _UNUSABLE_PROVIDERS.add(name)
             last_error = error
+    if configured and last_error is None and LLM_PROVIDERS and all(
+        name in _UNUSABLE_PROVIDERS for name, _ in LLM_PROVIDERS
+    ):
+        last_error = ProvidersUnusableError("Every configured model provider is unusable.")
     if last_error is not None:
         ACTIVE_LLM_PROVIDER = "Local deterministic fallback"
         raise last_error
@@ -701,9 +762,7 @@ def _llm_profile_updates(existing: StudentProfile, text: str) -> dict[str, Any]:
         if not isinstance(extracted, StudentProfile):
             extracted = StudentProfile.model_validate(extracted)
     except OpenAIError as error:
-        _disable_llm_after_provider_error(
-            f"All configured model providers failed ({type(error).__name__})."
-        )
+        _handle_provider_failure(error)
         return {}
     except (ValueError, TypeError, RuntimeError):
         return {}
@@ -986,12 +1045,14 @@ def router_agent_node(state: AgentState) -> AgentState:
                 [SystemMessage(content=SYSTEM_PROMPT), *messages],
             )
             if isinstance(response, AIMessage):
-                kind = "tool" if response.tool_calls else "llm"
-                return {"messages": [response], "reply_kind": kind}
+                if response.tool_calls:
+                    return {"messages": [_with_saved_profile(response, profile)],
+                            "reply_kind": "tool"}
+                if str(response.content).rstrip().endswith("?"):
+                    # A question back to the student; facts always come from retrieval.
+                    return {"messages": [response], "reply_kind": "llm"}
         except OpenAIError as error:
-            _disable_llm_after_provider_error(
-                f"All configured model providers failed ({type(error).__name__})."
-            )
+            _handle_provider_failure(error)
         except (ValueError, TypeError, RuntimeError):
             pass
 
@@ -1024,6 +1085,183 @@ def router_agent_node(state: AgentState) -> AgentState:
             "type": "tool_call",
         }],
     )], "reply_kind": "tool"}
+
+
+def _with_saved_profile(response: AIMessage, profile: StudentProfile) -> AIMessage:
+    """Replace any profile the LLM wrote into a tool call with the validated saved one.
+
+    The model may not invent or alter marks: merit and ranking tools always see the
+    profile that extract_profile_node validated.
+    """
+    calls = []
+    for call in response.tool_calls:
+        args = dict(call.get("args") or {})
+        if "profile" in args:
+            args["profile"] = profile.model_dump()
+        calls.append({**call, "args": args})
+    return AIMessage(content=response.content, tool_calls=calls, id=response.id)
+
+
+SUMMARY_MESSAGE_NAME = "grounded_summary"
+SYNTHESIS_PROMPT = """You answer a student's admissions question using only the prospectus passages given below.
+Rules:
+- Use only facts written in the passages. Do not add fees, marks, dates, percentages, programmes or policies that are not stated there.
+- End every sentence that states a fact with the citation of its passage in square brackets, copied exactly from the passage header, for example [NUST_Fees_2026.pdf, Page 1]. Use no other citations.
+- Copy numbers exactly as written in the passages.
+- If the passages do not answer the question, reply with exactly: Not found in prospectus.
+- Never promise or guarantee admission.
+- At most 120 words, plain text, no headings."""
+
+
+# Some models write citations in full-width brackets and use non-breaking hyphens
+# or spaces. They are mapped to plain characters before the summary is checked.
+_MODEL_TEXT_MAP = str.maketrans({
+    "\u3010": "[", "\u3011": "]", "\uff3b": "[", "\uff3d": "]",
+    "\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " ",
+})
+
+
+def _normalize_model_text(text: str) -> str:
+    return text.translate(_MODEL_TEXT_MAP)
+
+
+def _message_text(message: Any) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part) for part in content
+        ).strip()
+    return str(content or "").strip()
+
+
+def _current_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return messages[index:]
+    return messages
+
+
+def grounded_summary_node(state: AgentState) -> AgentState:
+    """Summarize this turn's verified retrieval evidence with the LLM, if one is configured.
+
+    Runs after the tools. Without an LLM, or without verified evidence, it adds
+    nothing and the guardrail returns the extractive passages or the fallback.
+    The guardrail validates the summary before it can reach the student.
+    """
+    if LLM is None:
+        return {}
+    turn = _current_turn(state.get("messages", []))
+    tool_messages = [m for m in turn if isinstance(m, ToolMessage)]
+    if not tool_messages:
+        return {}
+    last = tool_messages[-1]
+    if last.name != "search_prospectus" or getattr(last, "status", "") == "error":
+        return {}
+    verified = _verified_evidence(str(last.content))
+    if verified is None:
+        return {}
+    passages, _citations = verified
+    question = _latest_human_text(turn)
+    try:
+        response = _invoke_with_provider_fallback(
+            lambda provider: provider,
+            [
+                SystemMessage(content=SYNTHESIS_PROMPT),
+                HumanMessage(content=f"Question: {question}\n\nPassages:\n\n{passages}"),
+            ],
+        )
+    except OpenAIError as error:
+        _handle_provider_failure(error)
+        return {}
+    except (ValueError, TypeError, RuntimeError):
+        return {}
+    text = _normalize_model_text(_message_text(response))
+    if not text:
+        return {}
+    return {"messages": [AIMessage(content=text, name=SUMMARY_MESSAGE_NAME)]}
+
+
+_NUMBER_TOKEN_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
+_AMOUNT_RE = re.compile(
+    r"(?i)(pkr|rs\.?|rupees|usd|us\$|\$)\s*(\d[\d,]*(?:\.\d+)?)"
+    r"|(\d[\d,]*(?:\.\d+)?)\s*(pkr|rs\b|rupees|usd)"
+)
+_PERCENT_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(?:%|percent)")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?\]])\s+(?=[A-Z0-9])|\n+")
+
+
+def _norm_number(token: str) -> str:
+    value = token.replace(",", "").rstrip(".")
+    if "." in value:
+        value = value.rstrip("0").rstrip(".")
+    return value
+
+
+def _currency(word: str) -> str:
+    return "usd" if word.lower() in {"usd", "us$", "$"} else "pkr"
+
+
+def _amounts(text: str) -> set[tuple[str, str]]:
+    found = set()
+    for match in _AMOUNT_RE.finditer(text):
+        word, number = (match.group(1), match.group(2)) if match.group(1) else (
+            match.group(4), match.group(3))
+        found.add((_currency(word), _norm_number(number)))
+    return found
+
+
+def _facts_supported(sentence: str, passage_text: str) -> bool:
+    """Every number, amount and percentage in ``sentence`` is written in ``passage_text``."""
+    numbers = {_norm_number(t) for t in _NUMBER_TOKEN_RE.findall(sentence)}
+    passage_numbers = {_norm_number(t) for t in _NUMBER_TOKEN_RE.findall(passage_text)}
+    percents = {_norm_number(p) for p in _PERCENT_RE.findall(sentence)}
+    passage_percents = {_norm_number(p) for p in _PERCENT_RE.findall(passage_text)}
+    return (
+        numbers <= passage_numbers
+        and _amounts(sentence) <= _amounts(passage_text)
+        and percents <= passage_percents
+    )
+
+
+def _passages_by_citation(passages: str) -> dict[str, str]:
+    by_citation: dict[str, str] = {}
+    for citation, body in _SOURCE_PASSAGE_RE.findall(passages):
+        by_citation[citation] = by_citation.get(citation, "") + "\n" + body
+    return by_citation
+
+
+def _validated_summary(
+    summary: str, passages: str, evidence: list[str]
+) -> tuple[str, list[str]] | None:
+    """Accept an LLM summary only if it is fully grounded in this turn's evidence.
+
+    Returns (answer, citations), the exact fallback when the model found no answer,
+    or None to fall back to the extractive passages. Every sentence that states a
+    fact must cite verified evidence, and its numbers, amounts (PKR/Rs/USD) and
+    percentages must be written in the passages it cites.
+    """
+    text = summary.strip()
+    if text.rstrip(".").strip().lower() == FALLBACK.rstrip(".").lower():
+        return FALLBACK, []
+    by_citation = _passages_by_citation(passages)
+    all_cited: list[str] = []
+    for sentence in (part.strip() for part in _SENTENCE_END_RE.split(text)):
+        if not sentence:
+            continue
+        cited = [_canonical_citation(*m) for m in CITATION_LIKE_RE.findall(sentence)]
+        if not cited:
+            if re.search(r"\d", sentence) or len(re.findall(r"\w+", sentence)) > 3:
+                return None  # an uncited factual sentence
+            continue
+        if any(c not in evidence or c not in by_citation for c in cited):
+            return None
+        claim = CITATION_LIKE_RE.sub(" ", sentence)
+        if not _facts_supported(claim, "\n".join(by_citation[c] for c in cited)):
+            return None
+        all_cited += cited
+    if not all_cited:
+        return None
+    return text, list(dict.fromkeys(all_cited))
 
 
 tool_node = ToolNode(BOUND_TOOLS)
@@ -1159,6 +1397,17 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
         else:
             verified = None if failed else _verified_evidence(output)
             answer, citations = verified if verified else (FALLBACK, [])
+            summary = next(
+                (m for m in turn_messages
+                 if isinstance(m, AIMessage) and m.name == SUMMARY_MESSAGE_NAME),
+                None,
+            )
+            if verified and summary is not None:
+                checked = _validated_summary(_message_text(summary), *verified)
+                if checked is None:
+                    logger.warning("LLM summary failed grounding checks; using the passages.")
+                else:
+                    answer, citations = checked
     elif state.get("reply_kind") == "llm":
         answer, citations = _checked_llm_answer(draft, set(evidence))
     else:
@@ -1198,6 +1447,7 @@ def build_graph() -> Any:
     builder.add_node("extract_profile_node", extract_profile_node)
     builder.add_node("router_agent_node", router_agent_node)
     builder.add_node("tools", tool_node)
+    builder.add_node("grounded_summary_node", grounded_summary_node)
     builder.add_node("safety_guardrail_node", safety_guardrail_node)
     builder.add_edge(START, "extract_profile_node")
     builder.add_edge("extract_profile_node", "router_agent_node")
@@ -1206,7 +1456,8 @@ def build_graph() -> Any:
         route_after_router,
         {"tools": "tools", "safety_guardrail_node": "safety_guardrail_node"},
     )
-    builder.add_edge("tools", "safety_guardrail_node")
+    builder.add_edge("tools", "grounded_summary_node")
+    builder.add_edge("grounded_summary_node", "safety_guardrail_node")
     builder.add_edge("safety_guardrail_node", END)
     # Our own Pydantic models are stored in the checkpoint; allow exactly these.
     serde = JsonPlusSerializer(allowed_msgpack_modules=[

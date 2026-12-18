@@ -67,7 +67,10 @@ def test_project_threshold_is_unchanged():
 # --- Term coverage ---------------------------------------------------------------
 
 def test_term_coverage_matches_word_forms_but_not_absent_subjects():
-    assert retriever._context_covers_query("NET requirement", "candidates are required to")
+    assert retriever._context_covers_query("NET requirement", "NET candidates are required to")
+    assert retriever._context_covers_query("transfer scholarships", "a scholarship after transferring")
+    # NET is now a subject term: a passage without it does not answer a NET question.
+    assert not retriever._context_covers_query("NET requirement", "candidates are required to")
     assert not retriever._context_covers_query("underwater robotics", "robotic labs")
     assert not retriever._context_covers_query("hostel curfew", "hostel rules")
 
