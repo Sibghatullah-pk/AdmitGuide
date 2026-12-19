@@ -23,6 +23,7 @@ import src.agent as agent
 import src.ingest as ingest
 import src.retriever as retriever
 from src.agent import FALLBACK, run_counselor_turn
+from src.evidence import direct_answer
 from src.safety import ADMISSION_REFUSAL
 from src.schemas import RetrievalResult, StudentProfile
 from src.tools import calculate_merit
@@ -341,13 +342,14 @@ def test_summary_that_promises_admission_is_refused(monkeypatch, retrieval):
     assert response.citations == []
 
 
-def test_model_no_answer_over_verified_evidence_shows_the_quotes(monkeypatch, retrieval):
-    # Live FAST fee case: the model replied "Not found" although evidence was verified.
+def test_model_abstention_over_relevant_passages_is_respected(monkeypatch, retrieval):
+    # Relevant passages are not proof of an answer: a valid "not found" is not overridden.
+    # (The FAST fee case that once needed an override is sensitive and never asks the model.)
     retrieval(_evidence())
     monkeypatch.setattr(agent, "LLM", _FakeLLM("Not found in prospectus."))
     response = _ask(NET_QUESTION)
-    assert NET_QUOTE in response.reply_markdown
-    assert response.citations == [RULES]
+    assert response.reply_markdown == FALLBACK
+    assert response.citations == []
 
 
 class _RecordingSearch:
@@ -504,26 +506,8 @@ def test_all_unusable_providers_raise_so_the_caller_goes_offline(monkeypatch):
     assert first.calls == 1 and second.calls == 1
 
 
-def test_quote_keeps_the_line_that_gives_a_figure_its_meaning():
-    # Real NUST_Prospectus_2025.pdf p2 wording: the 60% rule belongs to ACT/SAT seats.
-    # A live summary once presented it as general NET eligibility (phase I3 finding).
-    citation = "[NUST_Prospectus_2025.pdf, Page 2]"
-    passages = (
-        f"Source: {citation}\n"
-        "this option and compete for ACT/SAT seats by taking ACT/SAT Test and\n"
-        "submitting the following scores:-\n"
-        "Minimum 60% aggregate marks each in SSC and HSSC OR equivalent exams.\n"
-        "The result of NET remains valid for current admission cycle only."
-    )
-    quotes = agent._question_excerpts("What minimum aggregate marks are needed?", passages)
-    assert quotes == [
-        '"this option and compete for ACT/SAT seats by taking ACT/SAT Test and submitting the '
-        'following scores:- Minimum 60% aggregate marks each in SSC and HSSC OR equivalent '
-        f'exams." {citation}'
-    ]
-
-
 def test_quotes_are_verbatim_sentences_of_the_passages():
-    quotes = agent._question_excerpts("What is the NUST tuition fee?", PASSAGES)
-    assert quotes == [FEE_QUOTE]
-    assert agent._question_excerpts("What is the hostel curfew?", PASSAGES) == []
+    answer = direct_answer("What is the NUST tuition fee?", PASSAGES)
+    assert FEE_QUOTE in answer.markdown.splitlines()[1]
+    assert answer.citations == [FEES]
+    assert direct_answer("What is the hostel curfew?", PASSAGES) is None

@@ -20,11 +20,12 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Sequence
 
+from src.request_filters import ProgrammeRequest
 from src.schemas import ProgramRecommendation, StudentProfile
 from src.tools import CITATION_PATTERN, normalize_university
 
@@ -74,6 +75,8 @@ class CatalogEntry:
     eligibility: tuple[Excerpt, ...] = ()
     closing_merit: Optional[ClosingMeritEvidence] = None
     notes: tuple[str, ...] = field(default_factory=tuple)
+    # Every city the campus evidence lists for this programme, when there are several.
+    campuses: tuple[str, ...] = ()
 
     def excerpts(self) -> tuple[Excerpt, ...]:
         found = [self.programme]
@@ -105,7 +108,9 @@ _NUST_FEE = FeeEvidence(
         "Fee (national students, 2026-27)",
         "Fee Structure for National Students (In PKR) for the year 2026-27: Engineering / "
         "Computing / Natural Sciences / Applied Sciences/HND" + GAP
-        + "Tuition Fee (per semester) 216,750 302,950",
+        # The second amount of this row (302,950) is printed under another column:
+        # "Architecture, Social Sciences & Business Studies".
+        + "Tuition Fee (per semester) 216,750",
         _cite("NUST_Fees_2026.pdf", 1),
     ),
 )
@@ -242,11 +247,12 @@ CATALOG: tuple[CatalogEntry, ...] = (
         ),
         eligibility=_COMSATS_ELIGIBILITY,
         notes=(
-            "The offering-campus table on this page has several programme columns; "
-            "Islamabad is listed in every column.",
+            "The offering-campus cell printed under BS (CS) lists all the campuses quoted "
+            "above; the campus shown is one of them.",
             "The COMSATS fee schedule lists amounts without readable programme names, "
             "so no fee is matched to this programme.",
         ),
+        campuses=("Islamabad", "Abbottabad", "Wah", "Lahore", "Attock", "Sahiwal", "Vehari"),
     ),
     *(
         CatalogEntry(
@@ -329,6 +335,9 @@ def entry_problems(entry: CatalogEntry, pdf_dir: Path = PDF_DIR) -> list[str]:
     for excerpt in entry.excerpts():
         if not excerpt_on_page(excerpt, pdf_dir):
             problems.append(f"excerpt not found on {excerpt.citation}: {excerpt.label}")
+    for city in entry.campuses:
+        if entry.campus_evidence is None or city not in entry.campus_evidence.text:
+            problems.append(f"campus {city} is not written in the campus evidence")
     for fee in entry.fees:
         if f"{fee.amount_pkr:,}" not in fee.excerpt.text:
             problems.append(f"fee amount {fee.amount_pkr} is not written in its excerpt")
@@ -360,34 +369,115 @@ def verified_catalog() -> tuple[CatalogEntry, ...]:
 # --- Candidate builder -----------------------------------------------------------
 
 def _field_matches(entry: CatalogEntry, preferred: Sequence[str]) -> bool:
+    """A preferred field is one of the entry's fields or whole words of its name."""
     wanted = [p.strip().casefold() for p in preferred if p.strip()]
     name = entry.program_name.casefold()
-    return any(w in name or w in entry.fields for w in wanted)
+    return any(
+        w in entry.fields or re.search(rf"(?<!\w){re.escape(w)}(?!\w)", name) for w in wanted
+    )
+
+
+def campus_city(entry: CatalogEntry) -> Optional[str]:
+    """City of the verified campus ("SEECS, Islamabad" -> "Islamabad"), None when not stated."""
+    if entry.campus == CAMPUS_NOT_STATED:
+        return None
+    return entry.campus.rsplit(",", 1)[-1].strip()
+
+
+def entry_cities(entry: CatalogEntry) -> tuple[str, ...]:
+    """Every city where the cited evidence offers the programme; empty when not stated."""
+    city = campus_city(entry)
+    return entry.campuses or ((city,) if city else ())
+
+
+def _placed(entry: CatalogEntry, cities: Sequence[str], keep: bool = True) -> Optional[CatalogEntry]:
+    """The entry shown at its first campus inside ``cities`` (outside them if not ``keep``)."""
+    named = {c.strip().casefold() for c in cities}
+    for city in entry_cities(entry):
+        if (city.casefold() in named) is keep:
+            return replace(entry, campus=city) if entry.campuses else entry
+    return None
+
+
+def catalog_coverage(entries: Sequence[CatalogEntry]) -> str:
+    """What the catalog holds per university and campus, for "no match" answers."""
+    counts: dict[tuple[str, str], int] = {}
+    for entry in entries:
+        key = (entry.university, "/".join(entry_cities(entry)) or "campus not stated in the source")
+        counts[key] = counts.get(key, 0) + 1
+    return "; ".join(f"{university}, {city}: {count}" for (university, city), count in counts.items())
 
 
 def select_entries(
     entries: Sequence[CatalogEntry],
     profile: StudentProfile,
-    university: Optional[str] = None,
+    request: ProgrammeRequest = ProgrammeRequest(),
 ) -> tuple[list[CatalogEntry], list[str]]:
-    """Entries matching the student's field preference and the named university.
+    """Entries that pass every explicit filter of the request, together.
 
-    Returns (entries, notes). Field preferences filter; city preference and budget
-    only change order later. A preference with no sourced match is reported.
+    Returns (entries, notes). Universities, fields and campuses named in the request
+    are combined. A field named in the request replaces the saved field preference.
+    An entry whose campus the source does not state never passes a campus filter,
+    "in X" or "not in X", because no document shows where it is. A term that matches
+    no known city or field stops the listing with an explanation. Saved cities and
+    the budget only change order later.
     """
-    notes: list[str] = []
-    chosen = list(entries)
-    if university:
-        canonical = normalize_university(university)
-        chosen = [e for e in chosen if e.university == canonical]
-    if profile.preferred_fields:
-        matching = [e for e in chosen if _field_matches(e, profile.preferred_fields)]
-        if not matching:
+    if request.unrecognized:
+        named = ", ".join(f'"{term}"' for term in request.unrecognized)
+        return [], [
+            f"I could not match {named} to a campus city or programme field in the verified "
+            "catalog, so I am not listing programmes from elsewhere. If it is a city, no "
+            "collected document confirms a campus there. The catalog currently holds: "
+            f"{catalog_coverage(entries)}. This is a limit of the collected documents. "
+            "Please name one of these cities, or a programme field."
+        ]
+    notes = [
+        f'"{term}" was not applied: it matches no campus city or programme field in the '
+        "verified catalog." for term in request.unmatched
+    ]
+    wanted = {normalize_university(u) for u in request.universities}
+    unwanted = {normalize_university(u) for u in request.excluded_universities}
+    chosen = [e for e in entries
+              if (not wanted or e.university in wanted) and e.university not in unwanted]
+    fields = request.fields or tuple(profile.preferred_fields)
+    if fields:
+        chosen = [e for e in chosen if _field_matches(e, fields)]
+    if request.cities or request.excluded_cities:
+        unknown = [e for e in chosen if not entry_cities(e)]
+        chosen = [e for e in chosen if entry_cities(e)]
+        if unknown:
+            names = ", ".join(dict.fromkeys(e.university for e in unknown))
+            count = len(unknown)
             notes.append(
-                "No programme in the verified catalog matches your preferred field "
-                f"({', '.join(profile.preferred_fields)})."
+                f"{count} matching {names} {'programme is' if count == 1 else 'programmes are'} "
+                "left out because the cited source does not state the campus."
             )
-        chosen = matching
+    if request.excluded_cities:
+        chosen = [placed for e in chosen
+                  if (placed := _placed(e, request.excluded_cities, keep=False))]
+    if request.cities:
+        allowed = [c for c in request.cities if c not in request.excluded_cities]
+        chosen = [placed for e in chosen if (placed := _placed(e, allowed))]
+    else:
+        # A programme offered in several cities is shown at a preferred one when possible.
+        chosen = [_placed(e, [c for c in profile.preferred_cities
+                              if c not in request.excluded_cities]) or e for e in chosen]
+    if not chosen:
+        filters = [
+            f"{label} {', '.join(values)}" for label, values in (
+                ("university", request.universities),
+                ("field", request.fields),
+                ("campus", request.cities),
+                ("not in", request.excluded_cities),
+            ) if values
+        ]
+        if not request.fields and profile.preferred_fields:
+            filters.insert(0, f"your preferred field ({', '.join(profile.preferred_fields)})")
+        notes.insert(0, (
+            f"No programme in the verified catalog matches {'; '.join(filters)}. "
+            f"The catalog currently holds: {catalog_coverage(entries)}. This is a limit of the "
+            "collected documents; it does not show that the university has no such programme."
+        ) if filters else "The verified catalog has no programme for this request.")
     return chosen, notes
 
 

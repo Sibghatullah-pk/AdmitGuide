@@ -104,7 +104,9 @@ def test_offline_turn_reports_a_local_answer(monkeypatch):
     monkeypatch.setattr(agent, "_real_search_prospectus",
                         lambda query, university=None, coverage_query=None: EVIDENCE)
     response, details = _turn("What does NUST say about the NET?")
-    assert details.model_status == "Local deterministic answer (no model call this turn)"
+    assert details.model_status == "No LLM call this turn"
+    assert details.answer_source == agent.ANSWER_SOURCES["quotes"]
+    assert not details.llm_answered
     assert details.model_events == () and not details.local_fallback
     assert details.evidence == ((RULES, "Applicants must pass the NET."),)
     assert response.citations == [RULES]
@@ -115,7 +117,9 @@ def test_turn_reports_the_model_that_answered(monkeypatch):
                         lambda query, university=None, coverage_query=None: EVIDENCE)
     monkeypatch.setattr(agent, "LLM", _FakeLLM(f"Applicants must pass the NET. {RULES}"))
     _response, details = _turn("What does NUST say about the NET?")
-    assert details.model_status == "Answered with Configured: summary"
+    assert details.model_status == "LLM calls: summary by Configured"
+    assert details.answer_source == agent.ANSWER_SOURCES["summary"]
+    assert details.llm_answered
     assert details.model_events == ("summary: Configured ok",)
 
 
@@ -125,7 +129,10 @@ def test_turn_reports_a_local_fallback_after_a_provider_error(monkeypatch):
     monkeypatch.setattr(agent, "LLM", _FakeLLM(OpenAIError("outage")))
     response, details = _turn("What does NUST say about the NET?")
     assert details.local_fallback
-    assert details.model_status == "Local fallback: Configured failed (OpenAIError) during summary"
+    assert details.model_status == (
+        "Local fallback for summary: Configured failed (OpenAIError)")
+    assert details.answer_source == agent.ANSWER_SOURCES["quotes"]
+    assert not details.llm_answered
     assert "Applicants must pass the NET." in response.reply_markdown
 
 
@@ -231,7 +238,9 @@ def test_ui_fee_question_profile_sync_cards_and_demo():
     assert not at.exception
     chat = "\n".join(md.value for message in at.chat_message for md in message.markdown)
     assert "BBA / BS Rs. 12,000" in chat
-    assert "Local deterministic answer (no model call this turn)" in chat
+    assert "per credit hour" in chat and "2026-27" in chat
+    assert "Final answer: exact document quotes (no LLM wording)" in chat
+    assert "No LLM call this turn" in chat
     assert any(e.label.startswith("Source evidence (") for e in at.expander)
 
     # Marks typed in the chat reach the sidebar; options appear as structured cards.

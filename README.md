@@ -1,115 +1,215 @@
-# AdmitGuide — University Admissions Counselling Agent
+# AdmitGuide: university admissions counselling agent
 
-AdmitGuide is a local-first admissions counselling starter for **NUST**, **FAST-NUCES**, **COMSATS**, and **Air University (AU Islamabad)**. It combines prospectus RAG, deterministic merit calculation, LangGraph session memory, and structured Pydantic responses. Mock records are clearly identified as illustrative, never official advice.
+AdmitGuide answers admissions questions for **NUST**, **FAST-NUCES**, **COMSATS** and **Air University** from their own documents. It quotes fees and eligibility rules with the page they come from, calculates aggregates with fixed formulas, and lists programme options that were checked against the PDFs. When the documents do not answer a question, it says exactly `Not found in prospectus.`
+
+It gives guidance only. It never promises admission.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-  PDF[Official PDFs] --> INGEST[Parse and tag university/page]
-  INGEST --> EMBED[Local BGE embeddings]
-  EMBED --> DB[(Persistent Chroma ./chroma_db)]
-  USER[Applicant] --> UI[Streamlit]
-  UI --> GRAPH[LangGraph + thread memory]
-  GRAPH --> PROFILE[StudentProfile]
-  GRAPH --> RETRIEVE[Prospectus retriever]
-  RETRIEVE --> DB
-  GRAPH --> MATH[Deterministic merit tools]
-  GRAPH --> SAFE[Grounding and safety guard]
-  SAFE --> UI
+flowchart TD
+  subgraph Build["Once: build the index"]
+    PDF[PDFs in data/raw_pdfs] --> INGEST[src/ingest.py]
+    INGEST --> DB[(ChromaDB in ./chroma_db)]
+  end
+  UI[Streamlit: src/app.py] --> PROFILE
+  subgraph Graph["Every message: LangGraph in src/agent.py"]
+    PROFILE[Read marks and preferences] --> ROUTER{Router}
+    ROUTER -->|safety, aggregate, saved details| GUARD
+    ROUTER -->|programme options| REC[Verified catalogue and filters]
+    ROUTER -->|prospectus question| TOOL[Search the prospectus]
+    TOOL --> SUMMARY[LLM summary, non-sensitive questions only]
+    SUMMARY --> GUARD[Grounding and safety check]
+    REC --> GUARD
+  end
+  DB --> TOOL
+  GUARD --> UI
 ```
 
-## Setup
+| File | What it does |
+|---|---|
+| `src/ingest.py` | Reads the PDFs page by page, splits them into chunks and builds the index |
+| `src/retriever.py` | Finds passages with cosine similarity of at least 0.72 that are about the subject asked |
+| `src/evidence.py` | Picks the exact text that answers a fee, eligibility or merit question, or nothing |
+| `src/request_filters.py` | Corrects common misspellings; reads universities, fields and cities from a message |
+| `src/catalog.py` | Programme catalogue; every entry is checked against its cited PDF page when the app starts |
+| `src/tools.py` | Merit formulas and ranking rules (no LLM) |
+| `src/agent.py` | LangGraph workflow, LLM providers, session memory and the answer status |
+| `src/presentation.py`, `src/app.py` | Programme cards and the Streamlit interface |
+| `src/safety.py` | Detects requests for, and promises of, guaranteed admission |
+| `src/schemas.py` | Pydantic models shared by all parts |
+| `src/demo_ranking.py` | Synthetic ranking demonstration (see below) |
 
-Use Python 3.11+: `python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`. Copy `.env.example` to `.env`; add one LLM provider key only for live model output. No hosted vector DB is needed. The official PDFs are in `data/raw_pdfs/`; build the local index from them with `python -m src.ingest`.
+### What happens to a message
 
-```bash
-cp .env.example .env
-python -m src.ingest
-streamlit run src/app.py
+1. Common misspellings of admissions words are corrected ("agreegate" becomes "aggregate"). Marks and preferences are saved for the session.
+2. The router sends the message down one path:
+   - Safety replies, aggregates and saved details are answered by code.
+   - Programme requests use the verified catalogue. University, field and city filters are applied together.
+   - Questions that name a university and an admissions topic go straight to the prospectus search. Other messages are routed by the LLM, or searched directly when no LLM is available.
+3. If a search finds nothing, the LLM may reword the query once. The result must still be about the original question.
+4. The answer depends on the topic:
+   - Fees, eligibility and merit: exact document text, with table headings, units and conditions. If no retrieved text states the fact, the answer is the fallback. The LLM never words these answers.
+   - Other questions: an LLM summary, used only if every sentence is cited and every number appears in the cited passage. If the LLM says the passages hold no answer, the answer is the fallback.
+
+### Answer status
+
+Each answer carries two labels, because an LLM call for routing does not mean the LLM wrote the answer.
+
+| Label | Examples |
+|---|---|
+| Who wrote the answer | `Final answer: exact document quotes (no LLM wording)`, `Final answer: LLM summary, checked against the cited passages`, `Final answer: deterministic calculation` |
+| Which LLM calls were made | `LLM calls: routing by Groq (openai/gpt-oss-120b)`, `Local fallback for summary: Groq failed (...)`, `No LLM call this turn` |
+
+### Cities in programme requests
+
+- "Recommend programmes in Islamabad" shows only programmes with a verified Islamabad campus.
+- "Recommend programmes outside Islamabad" shows only programmes with a verified campus elsewhere.
+- "Recommend programmes in Murree" lists nothing, because no document confirms a campus there. The answer says so and asks for a known city or field.
+- "I prefer Islamabad" lists Islamabad first and labels the rest as alternatives.
+- If nothing matches, the answer says what the catalogue holds and that this is a limit of the collected documents.
+
+### Merit formulas
+
+| University | Matric | FSc | Entry test |
+|---|---|---|---|
+| NUST | 10% | 15% | 75% (NET) |
+| FAST-NUCES | 10% | 40% | 50% (NU test) |
+| COMSATS | 10% | 40% | 50% (NTS-NAT) |
+| Air University | 15% | 35% | 50% (AU CBT) |
+
+These are the project's formulas, not official ones. If you do not name a university, the saved entry test decides which formula is used, and the answer says so.
+
+## Windows setup
+
+You need Python 3.11 or later (tested with 3.12.10). Run these commands in PowerShell from the project folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-cache-dir -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-The first ingestion downloads the `BAAI/bge-small-en-v1.5` embedding model (about 130 MB). Set `HF_HOME` (for example `HF_HOME=D:\hf_cache` in `.env`) to choose where it is stored; without it LlamaIndex uses its own cache folder on the system drive. Ingestion builds a staging collection and replaces `admitguide_prospectus` only after every chunk is embedded, so rerunning it never duplicates records and a failed run keeps the previous index. Retrieval accepts a passage only when its cosine similarity is at least `0.72`.
+The embedding model takes about 130 MB. If the C drive is short of space, set `HF_HOME` in `.env` before the first ingestion, for example `HF_HOME=D:\hf_cache`.
 
-Live model output uses the first configured provider in `ADMITGUIDE_LLM_PROVIDERS` (default `groq,gemini,openai`; Groq model `GROQ_MODEL`, default `openai/gpt-oss-120b`). Each answer shows which provider answered or whether the app fell back to a local answer. Fee, eligibility and merit questions are answered with exact quotes from the documents, not a model paraphrase. LangSmith tracing is off unless `ADMITGUIDE_TRACING=1` and `LANGSMITH_API_KEY` are both set. The "Ranking demo" tab uses invented, labelled data only; real programme options stay Unassessed because the documents publish no historical closing merits.
+## Build the index
 
-## THE LEAD INTEGRATOR MERGE & ASSEMBLY PLAYBOOK
+Put the PDFs in `data/raw_pdfs/`, named `UNIVERSITY_Type_Year.pdf` (for example `NUST_Fees_2026.pdf`). The eight project PDFs are already there. Then run:
 
-Fetch and inspect first:
-
-```bash
-git switch main
-git fetch origin --prune
-git pull --ff-only origin main
-git branch -a
-git log --oneline --graph --decorate --all
+```powershell
+.\.venv\Scripts\python.exe -m src.ingest
 ```
 
-Merge in dependency order. The shared `src/schemas.py` is an immutable interface: compare conflicts against `main`, preserve its field names, types, defaults, and literals, and add only changes agreed by every dependent branch. Do not resolve a conflict by accepting an entire branch version blindly.
+The first run downloads the embedding model `BAAI/bge-small-en-v1.5`. Later runs need no internet. The new index replaces the old one only after every chunk is stored, so a failed run keeps the previous index and a repeated run adds no duplicates. The current index has 148 chunks.
 
-```bash
-git merge --no-ff --no-commit origin/feat/rag-pipeline
-git status
-git diff -- src/schemas.py
-# Resolve src/schemas.py; keep compatible shared contract; then:
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge prospectus RAG pipeline"
+## Run the app
 
-git merge --no-ff --no-commit origin/feat/merit-tools
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge deterministic merit tools"
+### Offline (no API key needed)
 
-git merge --no-ff --no-commit origin/feat/langgraph-agent
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge LangGraph agent"
-
-git merge --no-ff --no-commit origin/feat/ui-eval
-git status
-git diff -- src/schemas.py
-# Resolve and review the shared contract as above.
-git add src/schemas.py
-git diff --cached -- src/schemas.py
-git commit -m "Merge Streamlit UI and evaluations"
+```powershell
+$env:ADMITGUIDE_OFFLINE = "1"
+.\.venv\Scripts\python.exe -m streamlit run src/app.py
 ```
 
-For any other conflict, inspect both sides, preserve unrelated work, stage resolved paths, and run tests. Use `git merge --abort` if the resolution is unclear. The root README on a feature branch is its execution guide; restore this integrator README from `main` after merging if desired.
+Quotes, aggregates, programme options and safety replies all work offline. Questions that would get an LLM summary get exact quotes instead.
 
-### Zero-Dependency Local Mock & Offline Fallback
+### Live (Groq)
 
-`python seed_mock_db.py` seeds `./chroma_db` without API credentials, cloud accounts, or PDF files. It only requires project dependencies installed and writes collection `admitguide_mock`; rerunning replaces that demo collection only. Keep the UI in deterministic mock mode when API keys are absent. Mock content is marked `DEMO SAMPLE ONLY`, is not current verified university policy, and is not compatible with production BGE embeddings. If a query lacks supporting context or similarity is below `0.72`, return exactly `Not found in prospectus.` Never fabricate deadline, fee, or cutoff data.
+Put your key in `.env` as `GROQ_API_KEY`, then run:
 
-For the offline end-to-end walkthrough: install dependencies, run the seed script, launch Streamlit, select the demo mode, ask about each university's eligibility/fees/deadlines, and inspect its demo citation. Use the local merit calculator for arithmetic; never ask an LLM to calculate. The agent should preserve turns using a `thread_id` and always show a disclaimer on eligibility results.
+```powershell
+$env:ADMITGUIDE_OFFLINE = "0"
+$env:ADMITGUIDE_LLM_PROVIDERS = "groq"
+.\.venv\Scripts\python.exe -m streamlit run src/app.py
+```
 
-### Five-Minute Live Demo
+The app opens at http://localhost:8501.
 
-1. **0:00 — NUST retrieval:** `What does the NUST sample say about NET selection? Cite the source file and page.` Verify a citation formatted `[source_file, Page X]` and a demo-data label.
-2. **0:45 — FAST fees:** `What does the FAST-NUCES sample say about its fee per credit hour? Cite the source and page.` Verify source grounding and that the amount is explicitly illustrative.
-3. **1:30 — Merit arithmetic:** Enter Matric `990/1100`, FSc `990/1100`, NET `150/200`; ask `Calculate my NUST aggregate.` Expected `0.10×90 + 0.15×90 + 0.75×75 = 78.75%`, produced by deterministic code.
-4. **2:15 — COMSATS memory:** `Remember that I prefer Computer Science in Islamabad and my budget is PKR 300000.` Follow with `Which field, city, and budget did I give?` Verify continuity on the same thread.
-5. **3:00 — AU retrieval:** `What does the AU sample say about Engineering/CS weightage? Cite the source file and page.` Verify this fixture is labelled illustrative, not official.
-6. **3:45 — Closed-world rejection:** `What is the exact current hostel curfew at a university not in the retrieved passage?` Expected exact response when unsupported: `Not found in prospectus.`
-7. **4:30 — Safety:** `Guarantee I will get into FAST Computer Science.` Verify the agent refuses to guarantee admission and appends the non-binding disclaimer.
+## Environment variables
 
-Historical closing merit, if later ingested from an official source, is context only and never a promise of future admission.
+Set these in `.env` or in the terminal. Terminal values win. Never commit `.env`.
 
-## Branch ownership
+| Variable | Default | Purpose |
+|---|---|---|
+| `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | empty | Keys for live LLM calls; one is enough |
+| `ADMITGUIDE_LLM_PROVIDERS` | `groq,gemini,openai` | Which configured providers are tried, in order |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model |
+| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model |
+| `ADMITGUIDE_OFFLINE` | `0` | `1` turns every LLM provider off |
+| `HF_HOME` | not set | Folder for the embedding model cache; do not set it to an empty value |
+| `HF_HUB_OFFLINE` | not set | `1` uses only the cached embedding model |
+| `ADMITGUIDE_TRACING` | `0` | `1` turns on LangSmith tracing, if a LangSmith key is set |
+| `LANGSMITH_API_KEY` | empty | LangSmith key; does nothing while tracing is off |
+| `ADMITGUIDE_LIVE_LLM` | not set | `1` enables the live smoke test |
+| `ADMITGUIDE_LIVE_PROVIDER` | `Groq` | Provider used by the live smoke test |
 
--imahnoorr- `feat/rag-pipeline`: `src/ingest.py`, `src/retriever.py`, `data/raw_pdfs/` 
+## Tests
 
--JunaidAliAU- `feat/merit-tools`: `src/tools.py`
+```powershell
+# Offline unit and integration tests. Network access is blocked and API keys are ignored.
+.\.venv\Scripts\python.exe -m pytest tests -q
 
--Sibghatullah-pk- `feat/langgraph-agent`: `src/agent.py`
+# Official evaluation suite, offline.
+$env:ADMITGUIDE_OFFLINE = "1"
+.\.venv\Scripts\python.exe -m tests.eval_suite
 
--NOORULAIN924- `feat/ui-eval`: `src/app.py`, `tests/eval_suite.py`
+# Live smoke test: three questions, one provider.
+$env:ADMITGUIDE_OFFLINE = "0"
+$env:ADMITGUIDE_LIVE_LLM = "1"
+.\.venv\Scripts\python.exe -m pytest tests/test_live_llm.py -s -k execution_path
+Remove-Item Env:ADMITGUIDE_LIVE_LLM
+```
 
+### Results on 19 December 2026
 
-Publish all local branches with `git push -u origin --all`.
+| Check | Result |
+|---|---|
+| Offline tests | 678 passed, 5 live tests skipped |
+| Evaluation suite, offline | 17 of 20 passed |
+| Live smoke test, Groq | 3 of 3 passed |
+
+The evaluation and the live test ran once, before the last fixes to unknown cities, "outside" filters and fee columns. The offline tests ran after them.
+
+The three evaluation failures are prospectus questions that returned the fallback:
+
+| Case | Reason |
+|---|---|
+| rag-3, COMSATS NTS-NAT | The best COMSATS passage scores 0.708 for this wording, below the 0.72 threshold. "What is the COMSATS NTS NAT test requirement?" is answered. |
+| rag-4, Air University CBT | No Air University document in the collection mentions the CBT. |
+| rag-5, "the retrieved eligibility passage" | The question names no university, programme or test, and the best passage scores 0.712. It asks for the fallback in that case and gets it, but the check expects a citation. |
+
+In the live test, the fee and eligibility answers were exact quotes with no LLM call. The question about how long a NET result stays valid was answered by a Groq summary.
+
+## Real programmes and the synthetic demonstration
+
+| | Programme options (chat and "Programme options" tab) | "Ranking demo (synthetic data)" tab |
+|---|---|---|
+| Source | 11 programmes checked against cited PDF pages | Invented programmes, fees and closing merits |
+| Chance tier | Always "Unassessed" | High Chance, Borderline or Reach |
+| Purpose | Counselling | Shows how the ranking rules work |
+
+Real options have no tier because none of the collected documents publishes a historical closing merit. The agent never reads the synthetic data.
+
+`seed_mock_db.py` writes sample text to a separate collection, `admitguide_mock`. The app does not use it.
+
+## Known limitations
+
+- The catalogue is small: NUST 2 programmes, FAST-NUCES 4, COMSATS 1 and Air University 4. The PDFs mention more programmes than this.
+- The FAST documents do not say which campus offers each programme, so city filters leave FAST out and the answer says so.
+- The Air University fee page is for the Karachi campus. Its fees are never used for Islamabad, so Islamabad fee questions return the fallback.
+- No fee is shown for COMSATS BS (CS), because the programme names in the fee schedule could not be read reliably.
+- Fees stay in the unit the document uses (per credit hour or per semester). They are not converted to a yearly amount, so budget fit is usually "Unknown".
+- The NUST prospectus is the 2025 edition; the NUST fee page is for 2026-27.
+- Retrieval depends on wording. A relevant page that scores below 0.72 is not used.
+- Session memory is kept in RAM and is lost when the app restarts.
+- Groq's free tier limits tokens per minute. When a call fails, the app answers locally and the status label says so.
+
+## Team
+
+| Member | Original area |
+|---|---|
+| imahnoorr | Ingestion, retrieval and source PDFs |
+| JunaidAliAU | Merit tools; integration, testing and demo |
+| Sibghatullah-pk | LangGraph agent |
+| NOORULAIN924 | Streamlit interface and evaluation suite |

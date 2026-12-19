@@ -78,8 +78,21 @@ for _name, _value in {
     os.environ.setdefault(_name, _value)
 
 
-from src.presentation import NO_CUTOFF_REASON, ProgrammeCard, card_from_entry
-from src.retriever import UNIVERSITY_NAME_TERMS, _domain_patterns, _stem
+from src.evidence import SOURCE_PASSAGE_RE as _SOURCE_PASSAGE_RE
+from src.evidence import direct_answer, is_sensitive_topic
+from src.presentation import (
+    NO_CUTOFF_REASON,
+    ProgrammeCard,
+    card_from_entry,
+    location_note,
+)
+from src.request_filters import (
+    CITY_RE,
+    UNIVERSITY_PATTERNS,
+    correct_spelling,
+    is_recommendation_request,
+    parse_programme_request,
+)
 from src.retriever import search_prospectus as _real_search_prospectus
 from src.safety import (
     ADMISSION_REFUSAL,
@@ -225,6 +238,8 @@ class AgentState(TypedDict, total=False):
     profile_issues: list[str]
     # "deterministic", "llm", "tool" or "recommend": who writes this turn's answer.
     reply_kind: str
+    # Where the final text of this turn came from: a key of ANSWER_SOURCES.
+    answer_source: str
 
 
 def llm_disabled() -> bool:
@@ -461,11 +476,6 @@ _CANONICAL_FIELDS = {
 _FIELDS_RE = re.compile(
     r"\b(" + "|".join(sorted(map(re.escape, _CANONICAL_FIELDS.values()), key=len, reverse=True))
     + r")\b",
-    re.IGNORECASE,
-)
-_CITIES_RE = re.compile(
-    r"\b(Islamabad|Rawalpindi|Lahore|Karachi|Peshawar|Multan|Faisalabad|"
-    r"Abbottabad|Attock|Wah|Sahiwal|Vehari|Kamra)\b",
     re.IGNORECASE,
 )
 # A preference is saved only when one of these cues comes shortly before the city
@@ -777,7 +787,7 @@ def _extract_profile_updates(
     for field_name, value_re, cue_re, canonical in (
         ("preferred_fields", _FIELDS_RE, _FIELD_CUE_RE,
          lambda value: _CANONICAL_FIELDS[value.lower()]),
-        ("preferred_cities", _CITIES_RE, _CITY_CUE_RE, lambda value: value.title()),
+        ("preferred_cities", CITY_RE, _CITY_CUE_RE, lambda value: value.title()),
     ):
         stated: list[str] = []
         negated: list[str] = []
@@ -899,9 +909,10 @@ def _merge_profile(existing: StudentProfile, updates: dict[str, Any]) -> Student
 
 
 def _latest_human_text(messages: list[BaseMessage]) -> str:
+    """The newest student message, with misspelled intent words ("agreegate") corrected."""
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
-            return message.content if isinstance(message.content, str) else ""
+            return correct_spelling(message.content) if isinstance(message.content, str) else ""
     return ""
 
 
@@ -921,7 +932,13 @@ def extract_profile_node(state: AgentState) -> AgentState:
 
     updates, message_issues = _extract_profile_updates(text, existing, previous_updates)
     issues += message_issues
-    if not updates and not issues and LLM is not None and _has_personal_statement(text):
+    # Recommendations and calculations are deterministic: a model guess saved here would
+    # make the live filters or marks differ from the offline ones.
+    deterministic_request = (
+        is_recommendation_request(text) or _is_aggregate_request(text.lower())
+    )
+    if (not updates and not issues and LLM is not None and not deterministic_request
+            and _has_personal_statement(text)):
         updates = _llm_profile_updates(existing, text)
 
     try:
@@ -947,12 +964,6 @@ SYSTEM_PROMPT = """You are AdmitGuide, an admissions counselor.
 """
 
 
-_UNIVERSITY_PATTERNS = (
-    ("NUST", re.compile(r"\bnust\b", re.I)),
-    ("FAST-NUCES", re.compile(r"\bfast\b|\bnuces\b", re.I)),
-    ("COMSATS", re.compile(r"\bcomsats\b|\bcui\b", re.I)),
-    ("Air University", re.compile(r"\bair\s+university\b|\bau\b", re.I)),
-)
 _UNIVERSITY_FOR_TEST = {
     "NET": "NUST", "NU": "FAST-NUCES", "NTS_NAT": "COMSATS", "AU_CBT": "Air University",
 }
@@ -973,14 +984,25 @@ def _format_percent(value: float) -> str:
 def _mentioned_university(lowered: str) -> str | None:
     found = [
         (match.start(), name)
-        for name, pattern in _UNIVERSITY_PATTERNS
+        for name, pattern in UNIVERSITY_PATTERNS
         if (match := pattern.search(lowered))
     ]
     return min(found)[1] if found else None
 
 
+# "Calculate with my saved marks": a calculation request that never says "aggregate".
+_CALCULATE_RE = re.compile(
+    r"\b(?:calculate|compute|work\s+out)\b.{0,60}\b(?:my|saved|these|those|this|it|marks|scores?)\b"
+)
+_NOT_AGGREGATE_RE = re.compile(
+    r"\b(?:fees?|tuition|costs?|charges|budget|c?gpa|percent(?:age)?|instal?lments?)\b"
+)
+
+
 def _is_aggregate_request(lowered: str) -> bool:
-    if re.search(r"\baggregate\b", lowered):
+    if re.search(r"\baggregates?\b", lowered):
+        return True
+    if _CALCULATE_RE.search(lowered) and not _NOT_AGGREGATE_RE.search(lowered):
         return True
     return bool(re.search(r"\bmerit\b", lowered)) and not re.search(
         r"closing merit|merit list|merit cut|last merit|historical merit|cut-?off", lowered
@@ -1075,10 +1097,31 @@ def _friendly_merit_error(university: str, raw: str) -> str:
     )
 
 
+def _university_from_test(lowered: str, profile: StudentProfile) -> tuple[str, str] | None:
+    """(university, test) when exactly one entry test points to it; None when unclear.
+
+    A test named in the message counts first, then the saved one. Each test belongs
+    to one university's formula, so one test is unambiguous and two are not.
+    """
+    named = [
+        test for test, label in _TEST_LABELS
+        if test and re.search(rf"(?<!\w)(?:{label})(?!\w)", lowered, re.IGNORECASE)
+    ]
+    if len(named) > 1:
+        return None
+    test = named[0] if named else profile.entry_test_type
+    return (_UNIVERSITY_FOR_TEST[test], test) if test in _UNIVERSITY_FOR_TEST else None
+
+
 def _aggregate_reply(lowered: str, profile: StudentProfile) -> str:
-    university = _mentioned_university(lowered) or _UNIVERSITY_FOR_TEST.get(
-        profile.entry_test_type or ""
-    )
+    university = _mentioned_university(lowered)
+    inferred = ""
+    if university is None:
+        from_test = _university_from_test(lowered, profile)
+        if from_test:
+            university, test = from_test
+            inferred = (f"\n\nYou did not name a university, so I used {university}: its "
+                        f"formula is the one that uses the {_TEST_DISPLAY[test]}.")
     if university is None:
         return ("Which university should I calculate the aggregate for: NUST, "
                 "FAST-NUCES, COMSATS or Air University?")
@@ -1092,11 +1135,12 @@ def _aggregate_reply(lowered: str, profile: StudentProfile) -> str:
     if profile.entry_test_obtained is None or profile.entry_test_total is None:
         missing.append(f"{required_test} score with total")
     if missing:
-        return f"To calculate your {university} aggregate I still need: {', '.join(missing)}."
+        return (f"To calculate your {university} aggregate I still need: {', '.join(missing)}."
+                f"{inferred}")
     result = calculate_merit_tool.invoke({"university": university, "profile": profile.model_dump()})
     if isinstance(result, (int, float)) and not isinstance(result, bool):
-        return f"{university} aggregate: {float(result):.2f}%"
-    return _friendly_merit_error(university, str(result))
+        return f"{university} aggregate: {float(result):.2f}%{inferred}"
+    return _friendly_merit_error(university, str(result)) + inferred
 
 
 def _deterministic_reply(
@@ -1104,24 +1148,26 @@ def _deterministic_reply(
     profile: StudentProfile,
     updates: list[str],
     issues: list[str],
-) -> str | None:
-    """Replies that must not depend on an LLM: safety, validation, arithmetic, memory."""
+) -> tuple[str, str] | None:
+    """(reply, source) that must not depend on an LLM: safety, validation, arithmetic, memory."""
     lowered = text.lower()
     if requests_admission_promise(text):
-        return ADMISSION_REFUSAL
+        return ADMISSION_REFUSAL, "safety"
     if issues:
         saved = f"\n\nI saved the other details:\n{_profile_summary(profile)}" if updates else ""
-        return "Please check these details:\n" + "\n".join(f"- {i}" for i in issues) + saved
+        return ("Please check these details:\n" + "\n".join(f"- {i}" for i in issues) + saved,
+                "profile")
     percentage = _percentage_reply(lowered, profile)
     if percentage:
-        return percentage
-    if _is_aggregate_request(lowered):
-        return f"{_aggregate_reply(lowered, profile)}\n\n{NON_BINDING_DISCLAIMER}"
+        return percentage, "calculation"
+    # Programme options already show the aggregate for every listed university.
+    if _is_aggregate_request(lowered) and not is_recommendation_request(text):
+        return f"{_aggregate_reply(lowered, profile)}\n\n{NON_BINDING_DISCLAIMER}", "calculation"
     memory = _memory_reply(text, profile)
     if memory:
-        return memory
-    if updates and not _is_question(text) and not _is_recommendation_request(lowered):
-        return f"Thanks, I saved your details:\n{_profile_summary(profile)}"
+        return memory, "profile"
+    if updates and not _is_question(text) and not is_recommendation_request(text):
+        return f"Thanks, I saved your details:\n{_profile_summary(profile)}", "profile"
     return None
 
 
@@ -1136,8 +1182,10 @@ def router_agent_node(state: AgentState) -> AgentState:
         text, profile, state.get("profile_updates", []), state.get("profile_issues", [])
     )
     if reply is not None:
-        return {"messages": [AIMessage(content=reply)], "reply_kind": "deterministic"}
-    if _is_recommendation_request(lowered):
+        content, source = reply
+        return {"messages": [AIMessage(content=content)], "reply_kind": "deterministic",
+                "answer_source": source}
+    if is_recommendation_request(text):
         return {"reply_kind": "recommend"}
     if _is_explicit_prospectus_question(text):
         # The student's own question goes straight to retrieval; the model is not
@@ -1184,9 +1232,10 @@ def router_agent_node(state: AgentState) -> AgentState:
         return {"messages": [AIMessage(content=(
             "Please share your matric marks, FSc marks, and entry-test score "
             "(with totals) so I can assess options accurately."
-        ))], "reply_kind": "deterministic"}
+        ))], "reply_kind": "deterministic", "answer_source": "profile"}
     if re.fullmatch(r"\s*(?:hi|hello|hey|salam|assalam[- ]?o[- ]?alaikum)\W*", lowered):
-        return {"messages": [AIMessage(content=_HELP_TEXT)], "reply_kind": "deterministic"}
+        return {"messages": [AIMessage(content=_HELP_TEXT)], "reply_kind": "deterministic",
+                "answer_source": "profile"}
 
     # Closed world: every other question is answered only from retrieved evidence.
     return {"messages": [_search_call(text, _mentioned_university(lowered))],
@@ -1283,7 +1332,7 @@ def grounded_summary_node(state: AgentState) -> AgentState:
     """Summarize this turn's verified retrieval evidence with the LLM, if one is configured.
 
     Runs after the tools. Without an LLM, or without verified evidence, it adds
-    nothing and the guardrail returns the extractive passages or the fallback.
+    nothing and the guardrail returns exact quotes or the fallback.
     The guardrail validates the summary before it can reach the student.
     """
     if LLM is None:
@@ -1377,7 +1426,7 @@ def _validated_summary(
     """Accept an LLM summary only if it is fully grounded in this turn's evidence.
 
     Returns (answer, citations), the exact fallback when the model found no answer,
-    or None to fall back to the extractive passages. Every sentence that states a
+    or None when the summary must not be used. Every sentence that states a
     fact must cite verified evidence, and its numbers, amounts (PKR/Rs/USD) and
     percentages must be written in the passages it cites.
     """
@@ -1405,23 +1454,11 @@ def _validated_summary(
     return text, list(dict.fromkeys(all_cited))
 
 
-_RECOMMENDATION_RE = re.compile(
-    r"\brecommend\w*\b"
-    r"|\bsuggest\w*\b.{0,30}\b(?:programmes?|programs?|degrees?|universit(?:y|ies)|options)\b"
-    r"|\b(?:which|what)\b.{0,40}\b(?:programmes?|programs?|degrees?|universit(?:y|ies))\b"
-    r".{0,30}\b(?:should|can|could)\s+i\b"
-    r"|\bmy (?:programme |program )?options\b|\bshortlist\b",
-    re.IGNORECASE,
-)
 MAX_LISTED_OPTIONS = 8
 _NO_CLOSING_MERIT = (
     "No historical closing merit is published in the available documents, so no "
     "chance tier is given."
 )
-
-
-def _is_recommendation_request(lowered: str) -> bool:
-    return bool(_RECOMMENDATION_RE.search(lowered))
 
 
 def _quote(excerpt: Any) -> str:
@@ -1477,9 +1514,16 @@ def build_programme_options(
     Returns (reply, ranked recommendations, citations, display cards). A programme
     is ranked only against a cited historical closing merit; every other matching
     programme is unassessed with the reason, and no tier is invented for it.
+
+    University, field and campus named in ``text`` are filters and apply together.
+    The text and the cards are built from the same filtered list. A preferred city
+    only puts its programmes first; the others are labelled as alternatives.
     """
-    university = _mentioned_university(text.lower())
-    entries, notes = select_entries(verified_catalog(), profile, university)
+    request = parse_programme_request(text)
+    preferred = () if request.cities else tuple(dict.fromkeys(
+        [*profile.preferred_cities, *request.preferred_cities]))
+    profile = profile.model_copy(update={"preferred_cities": list(preferred)})
+    entries, notes = select_entries(verified_catalog(), profile, request)
     if not entries:
         reason = " ".join(notes) or "No verified programme evidence matches this request."
         return (f"{reason} I can only suggest programmes that the university documents list.",
@@ -1487,7 +1531,6 @@ def build_programme_options(
 
     report = assess_programmes(profile, [to_candidate(entry) for entry in entries])
     by_key = {entry_key(entry): entry for entry in entries}
-    cities = [c.strip().casefold() for c in profile.preferred_cities if c.strip()]
     budget = profile.max_annual_budget_pkr
     citations: list[str] = []
 
@@ -1504,6 +1547,18 @@ def build_programme_options(
     universities = list(dict.fromkeys(entry.university for entry in entries))
     aggregate_lines, asks = _aggregate_status(universities, profile)
     parts = ["Programme options from the university documents (verified catalog):"]
+    applied = [f"{label} {', '.join(values)}" for label, values in (
+        ("university", request.universities),
+        ("not university", request.excluded_universities),
+        ("field", request.fields),
+        ("campus", request.cities),
+        ("not in", request.excluded_cities),
+    ) if values]
+    if applied:
+        parts.append(f"Filters from your message: {'; '.join(applied)}.")
+    if preferred:
+        parts.append(f"Your preferred city ({', '.join(preferred)}) is listed first. Options "
+                     "elsewhere are labelled as alternatives.")
     parts += notes
     parts.append("Your aggregates:\n" + "\n".join(f"- {line}" for line in aggregate_lines))
 
@@ -1511,20 +1566,20 @@ def build_programme_options(
         ranked_lines = []
         for position, rec in enumerate(report.ranked, start=1):
             entry = by_key[(rec.university, rec.program_name, rec.campus)]
+            place = location_note(entry, preferred)
             detail = "\n".join(f"   - {line}" for line in describe(entry))
             ranked_lines.append(
                 f"{position}. {rec.university}, {rec.program_name} ({rec.campus}): "
                 f"{rec.eligibility_tier}, aggregate {rec.calculated_aggregate:.2f}% vs "
                 f"historical closing merit {rec.historical_closing_merit:g}% "
-                f"{rec.citation}\n{detail}"
+                f"{rec.citation}{f' [{place}]' if place else ''}\n{detail}"
             )
         parts.append("Compared with a cited historical closing merit:\n" + "\n".join(ranked_lines))
 
     reasons = {entry_key_of(item.programme): item.reason for item in report.unassessed}
     unassessed = sorted(
         (by_key[entry_key_of(item.programme)] for item in report.unassessed),
-        key=lambda e: (not any(c in e.campus.casefold() for c in cities),
-                       entries.index(e)),
+        key=lambda e: (location_note(e, preferred).startswith("Alternative"), entries.index(e)),
     )
     cards = [card_from_entry(by_key[entry_key_of(rec)], profile, rec) for rec in report.ranked]
     cards += [
@@ -1537,8 +1592,9 @@ def build_programme_options(
         option_lines = []
         for position, entry in enumerate(shown, start=1):
             detail = "\n".join(f"   - {line}" for line in describe(entry))
+            place = location_note(entry, preferred)
             option_lines.append(f"{position}. {entry.university}, {entry.program_name} "
-                                f"({entry.campus})\n{detail}")
+                                f"({entry.campus}){f' [{place}]' if place else ''}\n{detail}")
         more = len(unassessed) - len(shown)
         tail = (f"\n{more} more matching programmes; name a university or field to narrow "
                 "the list." if more > 0 else "")
@@ -1576,152 +1632,6 @@ def recommendation_node(state: AgentState) -> AgentState:
     }
 
 
-# Topics where a paraphrase can keep every number right and still change the
-# meaning (whose fee, which criterion, which year). Answers on these topics are
-# exact sentences from the verified passages, never a model's paraphrase.
-_CONTEXT_TOPIC_RE = re.compile(
-    r"\bfees?\b|\btuition\b|\bcharges?\b|\bdues\b|\beligib|\bcriteri|\brequire"
-    r"|\bminimum\b|\bmerit\b|\baggregate\b|\bclosing\b|\bcut-?off\b|\bmarks\b|%",
-    re.IGNORECASE,
-)
-_QUOTE_STOPWORDS = frozenset({
-    "what", "which", "does", "the", "and", "for", "are", "with", "from", "that", "this",
-    "your", "about", "tell", "there", "have", "their", "will", "into", "say", "says",
-    "please", "cite", "exact", "source", "page", "give", "show", "list", "much", "many",
-    "how", "when", "where", "who", "why", "can", "could", "should", "would", "need",
-    "explain", "describe", "state", "summarise", "summarize", "university", "universities",
-    "prospectus", "evidence", "retrieved", "only", "using", "its", "is", "of", "in", "to",
-    "a", "an", "do", "me", "my", "i", "per", "entry", "test", "tests",
-}) | frozenset(UNIVERSITY_NAME_TERMS)
-# Units that state something (a rule, an amount, an option) rather than a heading.
-_STATEMENT_RE = re.compile(
-    r"\b(?:is|are|was|were|be|been|can|must|will|shall|should|may|has|have|need|needs"
-    r"|remains?|offers?|appear|required|requires?|apply|payable|charged|contribute)\b"
-)
-# No sentence break after these abbreviations ("Rs. 12,000", "w.e.f. Fall").
-_SENTENCE_SPLIT_RE = re.compile(
-    r"(?<!Rs\.)(?<!No\.)(?<!e\.g\.)(?<!i\.e\.)(?<!w\.e\.f\.)(?<!Engg\.)(?<!Dr\.)"
-    r"(?<=[.!?;])\s+(?=[A-Z0-9(])|(?<=:-)\s+|(?<=:)\s+(?=[A-Z])"
-)
-MAX_QUOTES = 5
-MAX_QUOTE_CHARS = 420
-
-
-def is_sensitive_topic(text: str) -> bool:
-    """Fees, eligibility, requirements and merit: facts shown only in exact wording."""
-    return bool(_CONTEXT_TOPIC_RE.search(text))
-
-
-WRAP_LINE_CHARS = 60
-
-
-def _passage_sentences(body: str) -> list[str]:
-    """Sentences and table rows of one passage.
-
-    A long PDF line that ends without punctuation is a wrapped sentence and is
-    joined to the next line; short lines (table rows, headings) stay separate.
-    """
-    units: list[str] = []
-    current = ""
-    for raw in body.splitlines():
-        line = re.sub(r"\s{2,}", " ", raw).strip()
-        if not line:
-            continue
-        current = f"{current} {line}".strip() if current else line
-        if len(line) < WRAP_LINE_CHARS or line.endswith((".", ":", ";", "!", "?", ":-")):
-            units.append(current)
-            current = ""
-    if current:
-        units.append(current)
-    sentences: list[str] = []
-    for unit in units:
-        parts = _SENTENCE_SPLIT_RE.split(unit)
-        sentences += [part.strip() for part in parts if len(part.strip()) > 2]
-    return sentences
-
-
-def _introduces_next(sentence: str) -> bool:
-    return sentence.rstrip().endswith((":", ":-", "following", "as follows"))
-
-
-def _clip(sentence: str, terms: list[re.Pattern[str]]) -> str:
-    """A long sentence (often a table run) is cut to a window around its first match."""
-    if len(sentence) <= MAX_QUOTE_CHARS:
-        return sentence
-    starts = [m.start() for t in terms for m in [t.search(sentence)] if m]
-    centre = min(starts) if starts else 0
-    start = max(0, centre - MAX_QUOTE_CHARS // 2)
-    end = min(len(sentence), start + MAX_QUOTE_CHARS)
-    return ("…" if start else "") + sentence[start:end].strip() + ("…" if end < len(sentence) else "")
-
-
-def _question_excerpts(question: str, passages: str) -> list[str]:
-    """Verbatim sentences that answer ``question``, each with its citation.
-
-    Short subject terms (NET, fee, CBT, ...) weigh 3, other question words 1. A
-    sentence is kept when it scores at least 60% of the best one. A sentence that
-    is introduced by the one before it ("... submitting the following scores:-")
-    keeps that introduction, so a figure never loses the condition it belongs to.
-    """
-    domain = _domain_patterns(question, frozenset(UNIVERSITY_NAME_TERMS))
-    words = {
-        _stem(w) for w in re.findall(r"[a-z]{3,}", question.lower())
-        if w not in _QUOTE_STOPWORDS
-    }
-    word_patterns = [re.compile(rf"(?i)\b{re.escape(w)}") for w in words]
-    # (score, order, citation, quote, intro, continuation)
-    scored: list[tuple[int, int, str, str, str, str]] = []
-    order = 0
-    for citation, body in _SOURCE_PASSAGE_RE.findall(passages):
-        sentences = _passage_sentences(body)
-        for index, sentence in enumerate(sentences):
-            score = 3 * sum(bool(p.search(sentence)) for p in domain)
-            score += sum(bool(p.search(sentence)) for p in word_patterns)
-            if len(sentence) > 300:
-                score -= 2  # long runs are usually page layout, not a statement
-            if sentence.isupper():
-                score -= 3  # a heading names a topic but states nothing
-            elif not _STATEMENT_RE.search(sentence):
-                score -= 1
-            previous = sentences[index - 1] if index else ""
-            following = sentences[index + 1] if index + 1 < len(sentences) else ""
-            intro = previous if _introduces_next(previous) else ""
-            continuation = following if _introduces_next(sentence) else ""
-            scored.append((score, order, citation, sentence, intro, continuation))
-            order += 1
-    if not scored:
-        return []
-    best = max(item[0] for item in scored)
-    if best < 2:
-        return []
-    keep = [item for item in scored if item[0] >= max(2, 0.6 * best)]
-    keep = sorted(sorted(keep, key=lambda item: -item[0])[:MAX_QUOTES], key=lambda item: item[1])
-    quotes = []
-    for _score, _order, citation, sentence, intro, continuation in keep:
-        text = " ".join(_clip(part, domain) for part in (intro, sentence, continuation) if part)
-        quotes.append(f'"{text}" {citation}')
-    return list(dict.fromkeys(quotes))
-
-
-def _quoted_answer(question: str, passages: str) -> tuple[str, list[str]] | None:
-    """An answer made only of exact sentences from the verified passages."""
-    quotes = _question_excerpts(question, passages)
-    if not quotes:
-        return None
-    citations = list(dict.fromkeys(m.group(0) for q in quotes for m in [QUOTE_CITATION_RE.search(q)] if m))
-    body = "\n".join(f"- {quote}" for quote in quotes)
-    table_row = any(
-        len(_NUMBER_TOKEN_RE.findall(q)) >= 2 and not _STATEMENT_RE.search(q) for q in quotes
-    )
-    note = ("\n\nSome lines are table rows; open the source evidence to read the column "
-            "headings with them." if table_row else "")
-    return ("Exact wording from the prospectus (no paraphrase for fees, eligibility "
-            f"and merit):\n{body}{note}"), citations
-
-
-QUOTE_CITATION_RE = re.compile(r"\[[^\[\]\n]+, Page [^\]\n]+\]$")
-
-
 tool_node = ToolNode(BOUND_TOOLS)
 
 
@@ -1736,9 +1646,6 @@ def route_after_router(state: AgentState) -> str:
     return "safety_guardrail_node"
 
 
-_SOURCE_PASSAGE_RE = re.compile(
-    r"Source: (\[[^\[\]\n]+\])\n(.*?)(?=\n\nSource: \[|\Z)", re.DOTALL
-)
 _ELIGIBILITY_TOPIC_RE = re.compile(
     r"\bmerit\b|\baggregate\b|\beligib|\brecommend|\bchances?\b", re.IGNORECASE
 )
@@ -1791,6 +1698,39 @@ def _checked_llm_answer(answer: str, evidence: set[str]) -> tuple[str, list[str]
     return FALLBACK, []
 
 
+def _grounded_answer(
+    question: str,
+    verified: tuple[str, list[str]] | None,
+    summary: AIMessage | None,
+) -> tuple[str, list[str], str]:
+    """(answer, citations, source) for one retrieval turn.
+
+    Retrieved passages are on the right subject but may not answer the question, so
+    they are never shown as the answer on their own:
+    - fees, eligibility and merit: exact text that states the fact, or the fallback;
+    - other questions: the LLM summary when it is fully grounded, and the fallback
+      when the LLM reports that the passages hold no answer;
+    - without a usable summary: exact sentences that match the question, or the fallback.
+    """
+    if verified is None:
+        return FALLBACK, [], "not_found"
+    passages, listed = verified
+    source = "quotes"
+    if not is_sensitive_topic(question) and summary is not None:
+        checked = _validated_summary(_message_text(summary), passages, listed)
+        if checked is not None and checked[0] == FALLBACK:
+            return FALLBACK, [], "abstained"
+        if checked is not None and not is_sensitive_topic(checked[0]):
+            return checked[0], checked[1], "summary"
+        logger.warning("LLM summary was not used (%s); looking for exact quotes.",
+                       "failed grounding checks" if checked is None else "states a sensitive fact")
+        source = "quotes_not_summary"
+    direct = direct_answer(question, passages)
+    if direct is None:
+        return FALLBACK, [], "no_direct_evidence"
+    return direct.markdown, direct.citations, source
+
+
 def safety_guardrail_node(state: AgentState) -> AgentState:
     """Ground the answer in this turn's evidence, scrub promises, attach the disclaimer.
 
@@ -1831,12 +1771,14 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
                 evidence.update(dict.fromkeys(verified[1]))
 
     citations: list[str] = []
+    source = state.get("answer_source") or "profile"
     if tool_messages:
         last = tool_messages[-1]
         output = str(last.content or "")
         failed = getattr(last, "status", "") == "error"
         university = str(call_args.get(last.tool_call_id, {}).get("university") or "University")
         if last.name == "calculate_merit_tool":
+            source = "calculation"
             try:
                 if failed:
                     raise ValueError(output)
@@ -1847,7 +1789,9 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
                     else "The calculation did not return a result."
                 )
         elif last.name == "recommend_programmes_tool":
-            # No cited candidate builder exists yet, so ranking output is never shown.
+            # The router replaces this tool with the verified catalog; its raw output
+            # (built from model-written candidates) is never shown as a recommendation.
+            source = "not_found"
             answer = (
                 "I couldn't rank programmes from the supplied evidence. "
                 + output.split(":", 1)[-1].split(" No value was guessed")[0].strip()
@@ -1856,46 +1800,24 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
             )
         else:
             verified = None if failed else _verified_evidence(output)
-            answer, citations = verified if verified else (FALLBACK, [])
             summary = next(
                 (m for m in turn_messages
                  if isinstance(m, AIMessage) and m.name == SUMMARY_MESSAGE_NAME),
                 None,
             )
-            quoted = _quoted_answer(current_text, verified[0]) if verified else None
-            if verified and is_sensitive_topic(current_text):
-                # Fees, eligibility and merit: exact sentences, never a paraphrase.
-                if quoted:
-                    answer, citations = quoted
-            elif verified and summary is not None:
-                checked = _validated_summary(_message_text(summary), *verified)
-                if checked is None:
-                    logger.warning("LLM summary failed grounding checks; using the passages.")
-                    if quoted:
-                        answer, citations = quoted
-                elif checked[0] == FALLBACK:
-                    # The retriever found verified passages on this subject; show their
-                    # exact wording instead of discarding them.
-                    logger.warning("Model found no answer in verified passages; quoting them.")
-                    if quoted:
-                        answer, citations = quoted
-                elif is_sensitive_topic(checked[0]):
-                    if quoted:
-                        answer, citations = quoted
-                else:
-                    answer, citations = checked
-            elif quoted:
-                answer, citations = quoted
+            answer, citations, source = _grounded_answer(current_text, verified, summary)
     elif state.get("reply_kind") == "recommend":
         answer = draft
         citations = [c for c in state.get("latest_citations", []) if is_valid_citation(c)]
+        source = "catalog"
     elif state.get("reply_kind") == "llm":
         answer, citations = _checked_llm_answer(draft, set(evidence))
+        source = "not_found" if answer == FALLBACK else "llm_question"
     else:
         answer = draft
 
     if not answer.strip():
-        answer = FALLBACK
+        answer, source = FALLBACK, "not_found"
 
     guarantee_request = requests_admission_promise(current_text)
     recommendations = (
@@ -1904,6 +1826,7 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
     )
     if guarantee_request or implies_admission_promise(answer):
         answer, citations, recommendations = ADMISSION_REFUSAL, [], []
+        source = "safety"
 
     eligibility_topic = bool(
         _ELIGIBILITY_TOPIC_RE.search(current_text) or _ELIGIBILITY_TOPIC_RE.search(answer)
@@ -1923,6 +1846,7 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
         "latest_recommendations": recommendations,
         "messages": [AIMessage(content=answer)],
         "student_profile": profile,
+        "answer_source": source,
     }
 
 
@@ -1965,11 +1889,14 @@ GRAPH = build_graph()
 class TurnDetails:
     """What one turn used, for display. Not part of the shared schema.
 
-    ``model_status`` says whether a model answered, which one, or why the turn
-    was local. ``evidence`` holds (citation, passage) pairs for the citations
-    returned this turn; ``programme_cards`` holds this turn's programme options.
+    ``answer_source`` says where the final text came from. ``model_status`` says
+    separately which model calls were made and what for, so a routing call is never
+    reported as the answer. ``evidence`` holds (citation, passage) pairs for the
+    citations returned this turn; ``programme_cards`` holds its programme options.
     """
 
+    answer_source: str
+    llm_answered: bool  # True only when the final text is the model's own wording
     model_status: str
     model_events: tuple[str, ...]
     local_fallback: bool
@@ -1989,25 +1916,52 @@ def model_readiness() -> str:
     return f"{name} ({provider_model(name)}) preferred; deterministic paths need no model"
 
 
+# Where the final text of a turn came from. Only "summary" and "llm_question" are
+# text written by a model.
+ANSWER_SOURCES = {
+    "summary": "Final answer: LLM summary, checked against the cited passages",
+    "llm_question": "Final answer: LLM question back to you",
+    "quotes": "Final answer: exact document quotes (no LLM wording)",
+    "quotes_not_summary": "Final answer: exact document quotes (the LLM summary was not used)",
+    "abstained": "Final answer: exact fallback (the LLM found no answer in the passages)",
+    "no_direct_evidence": "Final answer: exact fallback (retrieved text does not answer this)",
+    "not_found": "Final answer: exact fallback (no evidence retrieved)",
+    "calculation": "Final answer: deterministic calculation",
+    "catalog": "Final answer: verified programme catalog (deterministic)",
+    "profile": "Final answer: deterministic reply",
+    "safety": "Final answer: fixed safety reply",
+}
+_LLM_WRITTEN = frozenset({"summary", "llm_question"})
+
+
 def _model_status(events: list[tuple[str, str, str]]) -> tuple[str, bool]:
-    used = [(stage, name) for stage, name, outcome in events if outcome == "ok"]
+    """(what the model was used for, whether a needed model call failed) for one turn."""
+    done: dict[str, str] = {}
+    for stage, name, outcome in events:
+        if outcome == "ok":
+            model = provider_model(name)
+            done[stage] = f"{name} ({model})" if model else name
     failed = [(stage, name, outcome) for stage, name, outcome in events if outcome != "ok"]
-    if used:
-        names = list(dict.fromkeys(name for _, name in used))
-        stages = ", ".join(dict.fromkeys(stage for stage, _ in used))
-        label = " / ".join(f"{n} ({provider_model(n)})" if provider_model(n) else n
-                           for n in names)
-        suffix = f"; {len(failed)} failed attempt(s) before" if failed else ""
-        return f"Answered with {label}: {stages}{suffix}", False
-    if failed:
-        stage, name, outcome = failed[-1]
-        return f"Local fallback: {name} {outcome} during {stage}", True
+    lost = [item for item in failed if item[0] not in done]
+    parts = []
+    if done:
+        parts.append("LLM calls: " + "; ".join(f"{stage} by {name}" for stage, name in done.items()))
+    if lost:
+        stage, name, outcome = lost[-1]
+        parts.append(f"Local fallback for {stage}: {name} {outcome}")
+    if failed and not lost:
+        parts.append(f"{len(failed)} failed attempt(s) before")
+    if parts:
+        return "; ".join(parts), bool(lost)
     if LLM is None and LLM_PROVIDERS and not llm_disabled():
-        return "Local fallback: model switched off after a permanent provider error", True
-    return "Local deterministic answer (no model call this turn)", False
+        return "LLM switched off after a permanent provider error", True
+    return "No LLM call this turn", False
 
 
-def _turn_evidence(messages: list[BaseMessage], citations: list[str]) -> tuple[tuple[str, str], ...]:
+def _turn_evidence(
+    messages: list[BaseMessage], citations: list[str], answer: str = ""
+) -> tuple[tuple[str, str], ...]:
+    """(citation, passage) pairs; text quoted from elsewhere on a cited page is added."""
     turn = _current_turn(messages)
     outputs = [m for m in turn if isinstance(m, ToolMessage) and m.name == "search_prospectus"]
     if not outputs or not citations:
@@ -2016,7 +1970,21 @@ def _turn_evidence(messages: list[BaseMessage], citations: list[str]) -> tuple[t
     if not verified:
         return ()
     by_citation = _passages_by_citation(verified[0])
-    return tuple((c, by_citation[c].strip()) for c in citations if c in by_citation)
+
+    def squash(text: str) -> str:
+        return re.sub(r"\s+", "", text)
+
+    pairs = []
+    for citation in (c for c in citations if c in by_citation):
+        passage = by_citation[citation].strip()
+        quoted = re.findall(rf'^- "(.*)" {re.escape(citation)}$', answer, re.MULTILINE)
+        extra = [q for q in quoted
+                 if any(squash(piece) not in squash(passage) for piece in q.split("\u2026"))]
+        if extra:
+            passage = ("Quoted from this page:\n" + "\n".join(extra)
+                       + "\n\nRetrieved passage:\n" + passage)
+        pairs.append((citation, passage))
+    return tuple(pairs)
 
 
 def run_counselor_turn_with_details(
@@ -2063,11 +2031,14 @@ def run_counselor_turn_with_details(
         ProgrammeCard.from_dict(card) for card in result.get("latest_programme_cards", [])
     ) if recommend_turn else ()
     status, local_fallback = _model_status(events)
+    source = result.get("answer_source", "profile")
     details = TurnDetails(
+        answer_source=ANSWER_SOURCES[source],
+        llm_answered=source in _LLM_WRITTEN,
         model_status=status,
         model_events=tuple(f"{stage}: {name} {outcome}" for stage, name, outcome in events),
         local_fallback=local_fallback,
-        evidence=_turn_evidence(messages, citations),
+        evidence=_turn_evidence(messages, citations, answer),
         programme_cards=cards,
     )
     return response, details

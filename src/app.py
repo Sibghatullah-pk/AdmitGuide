@@ -281,6 +281,9 @@ def _render_programme_card(card: ProgrammeCard) -> None:
             pills += _pill("Different entry test needed", "ag-warn")
         else:
             pills += _pill("No entry-test score saved", "ag-muted")
+        if card.location_note:
+            pills += _pill(card.location_note, "ag-warn" if card.location_note.startswith(
+                "Alternative") else "ag-ok")
         rows = [
             ("Aggregate", f"{card.aggregate}" + (f" · {card.aggregate_note}" if card.aggregate_note else "")),
             ("Entry test", card.test_compatibility),
@@ -350,8 +353,12 @@ def _render_response(response: CounselorResponse, details: TurnDetails | None = 
         with st.expander("Text version of the options (same facts and citations)"):
             st.markdown(listed)
     if details is not None:
-        css = "ag-warn" if details.local_fallback else "ag-muted"
-        st.markdown(_pill(details.model_status, css), unsafe_allow_html=True)
+        # Two separate facts: who wrote the answer, and what the model was called for.
+        st.markdown(
+            _pill(details.answer_source, "ag-ok" if details.llm_answered else "ag-muted")
+            + _pill(details.model_status, "ag-warn" if details.local_fallback else "ag-muted"),
+            unsafe_allow_html=True,
+        )
     if details is not None and details.evidence:
         with st.expander(f"Source evidence ({len(details.evidence)} passage(s))"):
             for citation, passage in details.evidence:

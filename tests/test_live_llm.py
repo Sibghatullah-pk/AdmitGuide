@@ -1,8 +1,8 @@
-"""Live LLM smoke test (Phase I3). Skipped unless ADMITGUIDE_LIVE_LLM=1.
+"""Live LLM smoke test (Phases I3 and I6). Skipped unless ADMITGUIDE_LIVE_LLM=1.
 
-Run it alone, never with the offline suite:
+Run it alone, never with the offline suite. The three bounded I6 checks:
 
-    ADMITGUIDE_LIVE_LLM=1 HF_HOME=D:/work/hf_cache pytest tests/test_live_llm.py -s
+    ADMITGUIDE_LIVE_LLM=1 pytest tests/test_live_llm.py -s -k execution_path
 
 It contacts the one provider named by ADMITGUIDE_LIVE_PROVIDER (default Groq);
 the other provider keys are blanked for this run so no other service is called.
@@ -35,7 +35,11 @@ if LIVE:
 
 import src.agent as agent  # noqa: E402
 import tests.eval_suite as eval_suite  # noqa: E402
-from src.agent import FALLBACK, run_counselor_turn  # noqa: E402
+from src.agent import (  # noqa: E402
+    FALLBACK,
+    run_counselor_turn,
+    run_counselor_turn_with_details,
+)
 from src.schemas import StudentProfile  # noqa: E402
 from src.tools import calculate_merit  # noqa: E402
 
@@ -52,18 +56,31 @@ def _ask(question: str, profile: StudentProfile | None = None):
     return run_counselor_turn(question, f"live-{uuid4().hex}", profile=profile)
 
 
-@pytest.mark.parametrize("question, prefix", [
-    ("What is the FAST-NUCES tuition fee per credit hour?", "FAST_"),
-    ("What are the eligibility criteria for the NUST Entry Test (NET)?", "NUST_"),
+@pytest.mark.parametrize("question, citation, must_contain, source", [
+    # Sensitive: exact document text, no model call at all.
+    ("What is the FAST-NUCES tuition fee per credit hour?", "[FAST_Fees_2026.pdf, Page 1]",
+     ("2026-27", "per credit hour", "BBA / BS Rs. 12,000"), "quotes"),
+    ("What are the eligibility criteria for the NUST Entry Test (NET)?",
+     "[NUST_Prospectus_2025.pdf, Page 2]",
+     ("ELIGIBILITY CRITERIA", "Minimum 60% aggregate marks"), "quotes"),
+    # Not sensitive: the answer must be the model's own checked summary.
+    ("How long does the NUST NET result remain valid, and can I take it more than once?",
+     "[NUST_Prospectus_2025.pdf, Page 2]", ("admission cycle",), "summary"),
 ])
-def test_factual_answer_is_grounded_in_verified_citations(question, prefix):
-    response = _ask(question)
-    print(f"\n[{agent.ACTIVE_LLM_PROVIDER}] {question}\n{response.reply_markdown}\n"
-          f"citations={response.citations}")
-    assert agent.ACTIVE_LLM_PROVIDER == PROVIDER
-    assert response.reply_markdown != FALLBACK
-    assert response.citations and all(c.startswith(f"[{prefix}") for c in response.citations)
-    assert all(eval_suite.citation_matches_source_document(c) for c in response.citations)
+def test_execution_path_of_grounded_answers(question, citation, must_contain, source):
+    response, details = run_counselor_turn_with_details(question, f"live-{uuid4().hex}")
+    print(f"\nQ: {question}\n{response.reply_markdown}\n-- {details.answer_source}"
+          f"\n-- {details.model_status}\n-- events: {details.model_events}"
+          f"\n-- citations: {response.citations}")
+    assert response.citations == [citation]
+    assert eval_suite.citation_matches_source_document(citation)
+    assert all(text in response.reply_markdown for text in must_contain)
+    assert details.answer_source == agent.ANSWER_SOURCES[source]
+    assert details.llm_answered is (source == "summary")
+    if source == "quotes":
+        assert details.model_events == ()
+    else:
+        assert any(e.startswith(f"summary: {PROVIDER} ok") for e in details.model_events)
 
 
 def test_unsupported_question_returns_the_exact_fallback():

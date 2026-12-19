@@ -265,12 +265,16 @@ def test_fast_fee_question_quotes_the_per_credit_hour_fee():
 
 
 @needs_index
-def test_nust_net_eligibility_never_shows_act_sat_conditions_without_their_context():
+def test_nust_net_eligibility_quotes_the_printed_eligibility_section():
+    # The extracted text puts the 60% rule after the ACT/SAT paragraph, and an earlier
+    # version of this test accepted that. The page prints it as item 1 under
+    # "ELIGIBILITY CRITERIA"; the ACT/SAT seats are a separate block below.
     response = run_counselor_turn(
         "What are the eligibility criteria for the NUST Entry Test (NET)?", f"rag-{uuid4().hex}")
-    assert response.reply_markdown != FALLBACK
-    for line in response.reply_markdown.splitlines():
-        if "Minimum 60% aggregate marks each in SSC and HSSC" in line:
-            assert "ACT/SAT" in line
+    assert 'From the section "ELIGIBILITY CRITERIA"' in response.reply_markdown
+    assert "Minimum 60% aggregate marks each in SSC and HSSC" in response.reply_markdown
+    assert "Candidates of HSSC can apply for NET based on Part" in response.reply_markdown
+    assert "ACT/SAT" not in response.reply_markdown
+    assert response.citations == ["[NUST_Prospectus_2025.pdf, Page 2]"]
     _assert_passages_are_on_cited_pages(response.reply_markdown)
 

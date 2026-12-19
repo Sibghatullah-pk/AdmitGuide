@@ -10,9 +10,9 @@ plain dictionaries.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
-from src.catalog import CatalogEntry
+from src.catalog import CatalogEntry, campus_city
 from src.schemas import ProgramRecommendation, StudentProfile
 from src.tools import MeritValidationError, calculate_merit, get_formula
 
@@ -48,6 +48,7 @@ class ProgrammeCard:
     citations: tuple[str, ...]
     evidence: tuple[EvidenceLine, ...] = ()
     notes: tuple[str, ...] = ()
+    location_note: str = ""  # set only when a preferred city is known
     synthetic: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -107,6 +108,18 @@ def _annual_budget_status(annual: int, budget: int) -> str:
     return f"Above your budget of PKR {budget:,} per year (ranked lower, not removed)."
 
 
+def location_note(entry: CatalogEntry, preferred_cities: Sequence[str]) -> str:
+    """How an option relates to the preferred cities; empty without a preference."""
+    if not preferred_cities:
+        return ""
+    city = campus_city(entry)
+    if city is None:
+        return "Alternative: campus not stated in the source"
+    if city.casefold() in {c.strip().casefold() for c in preferred_cities}:
+        return f"Preferred city: {city}"
+    return f"Alternative: {city}, outside your preferred city"
+
+
 def card_from_entry(
     entry: CatalogEntry,
     profile: StudentProfile,
@@ -140,6 +153,7 @@ def card_from_entry(
         citations=citations,
         evidence=evidence,
         notes=entry.notes,
+        location_note=location_note(entry, profile.preferred_cities),
     )
 
 
