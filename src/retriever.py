@@ -233,8 +233,15 @@ def _stem(term: str) -> str:
 def search_prospectus(
     query: str,
     university: Optional[str] = None,
+    coverage_query: Optional[str] = None,
 ) -> RetrievalResult:
-    """Return cited prospectus context or the exact closed-world fallback."""
+    """Return cited prospectus context or the exact closed-world fallback.
+
+    ``query`` is embedded for the search. Subject checks use ``coverage_query``
+    when given (the student's own question when ``query`` is a rewrite), so a
+    rewritten query can never loosen what the evidence must mention.
+    """
+    subject = (coverage_query or query or "").strip()
 
     if not query or not query.strip():
         return RetrievalResult(
@@ -336,7 +343,7 @@ def search_prospectus(
 
         # Each passage must name the query's short subject terms on its own; a
         # passage that only shares the topic area is dropped.
-        if not _passage_about_subject(query, result.node.get_content(), ignored):
+        if not _passage_about_subject(subject, result.node.get_content(), ignored):
             continue
 
         relevant_context.append(
@@ -355,7 +362,7 @@ def search_prospectus(
         )
 
     answer_context = "\n\n".join(relevant_context)
-    if not _context_covers_query(query, answer_context, ignored):
+    if not _context_covers_query(subject, answer_context, ignored):
         return RetrievalResult(
             found=False,
             answer_context=FALLBACK,

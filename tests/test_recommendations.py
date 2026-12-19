@@ -280,8 +280,9 @@ def test_ui_shows_recommendation_cards(monkeypatch):
     ).run()
     assert not at.exception
     text = "\n".join(md.value for message in at.chat_message for md in message.markdown)
-    assert any(sub.value == "Program recommendations" for sub in at.subheader)
+    # Phase I5 cards (presentation adapter): tier, cited closing merit and evidence.
+    assert any(sub.value == "Programme options" for sub in at.subheader)
     assert "FIXTURE Borderline Programme" in text and "FIXTURE Reach Programme" in text
-    assert "Historical closing merit: 78.00% (historical)" in text
-    assert "Annual fee (as stated): Not available" in text
+    assert "78% [FIXTURE_Cutoffs_2026.pdf, Page 1]" in text
+    assert ">Borderline<" in text and ">Reach<" in text
     assert any("Evidence: [FIXTURE_Cutoffs_2026.pdf, Page 1]" in c.value for c in at.caption)

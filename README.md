@@ -31,6 +31,8 @@ streamlit run src/app.py
 
 The first ingestion downloads the `BAAI/bge-small-en-v1.5` embedding model (about 130 MB). Set `HF_HOME` (for example `HF_HOME=D:\hf_cache` in `.env`) to choose where it is stored; without it LlamaIndex uses its own cache folder on the system drive. Ingestion builds a staging collection and replaces `admitguide_prospectus` only after every chunk is embedded, so rerunning it never duplicates records and a failed run keeps the previous index. Retrieval accepts a passage only when its cosine similarity is at least `0.72`.
 
+Live model output uses the first configured provider in `ADMITGUIDE_LLM_PROVIDERS` (default `groq,gemini,openai`; Groq model `GROQ_MODEL`, default `openai/gpt-oss-120b`). Each answer shows which provider answered or whether the app fell back to a local answer. Fee, eligibility and merit questions are answered with exact quotes from the documents, not a model paraphrase. LangSmith tracing is off unless `ADMITGUIDE_TRACING=1` and `LANGSMITH_API_KEY` are both set. The "Ranking demo" tab uses invented, labelled data only; real programme options stay Unassessed because the documents publish no historical closing merits.
+
 ## THE LEAD INTEGRATOR MERGE & ASSEMBLY PLAYBOOK
 
 Fetch and inspect first:

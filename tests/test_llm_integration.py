@@ -34,10 +34,6 @@ PASSAGES = (
     f"Source: {RULES}\nApplicants must pass the NET with at least 60% marks."
 )
 EVIDENCE = [FEES, RULES]
-# Fee, eligibility and merit summaries end with the exact source line (phase I4).
-FEE_CONTEXT = (
-    f'\n\nSource excerpts (exact wording):\n- "Tuition fee is PKR 171,350 per semester." {FEES}'
-)
 SAVED = StudentProfile(
     matric_obtained=990, matric_total=1100, fsc_obtained=990, fsc_total=1100,
     entry_test_type="NET", entry_test_obtained=120, entry_test_total=200,
@@ -47,7 +43,8 @@ SAVED = StudentProfile(
 @pytest.fixture
 def retrieval(monkeypatch):
     def install(result):
-        monkeypatch.setattr(agent, "_real_search_prospectus", lambda query, university=None: result)
+        monkeypatch.setattr(agent, "_real_search_prospectus",
+                            lambda query, university=None, coverage_query=None: result)
     return install
 
 
@@ -273,6 +270,14 @@ def test_model_reporting_no_answer_gives_the_exact_fallback(summary):
 
 
 # --- 6. Synthesis inside the graph --------------------------------------------------
+# Phase I5: a clear prospectus question is searched with the student's own wording
+# (no routing call); fees, eligibility and merit are quoted, never paraphrased.
+
+NET_QUESTION = "What does NUST say about the NET?"  # not a sensitive topic
+NET_SUMMARY = f"Applicants must pass the NET. {RULES}"
+NET_QUOTE = f'"Applicants must pass the NET with at least 60% marks." {RULES}'
+FEE_QUOTE = f'"Tuition fee is PKR 171,350 per semester." {FEES}'
+
 
 def _evidence() -> RetrievalResult:
     return RetrievalResult(found=True, answer_context=PASSAGES, citations=EVIDENCE)
@@ -280,112 +285,159 @@ def _evidence() -> RetrievalResult:
 
 def test_valid_llm_summary_becomes_the_answer(monkeypatch, retrieval):
     retrieval(_evidence())
-    summary = f"NUST tuition is PKR 171,350 per semester. {FEES}"
-    monkeypatch.setattr(agent, "LLM", _FakeLLM(summary))
-    response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown == summary + FEE_CONTEXT
-    assert response.citations == [FEES]
+    model = _FakeLLM(NET_SUMMARY)
+    monkeypatch.setattr(agent, "LLM", model)
+    response = _ask(NET_QUESTION)
+    assert response.reply_markdown == NET_SUMMARY
+    assert response.citations == [RULES]
+    assert model.calls == 1  # the summary only; the router was not needed
 
 
 def test_full_width_citation_brackets_are_normalised(monkeypatch, retrieval):
     # Seen live with Groq openai/gpt-oss-120b: 【file, Page N】 and non-breaking characters.
     retrieval(_evidence())
-    raw = "NUST tuition is PKR\u00a0171,350 per semester\u3010NUST_Fees_2026.pdf, Page 2\u3011"
+    raw = "Applicants\u00a0must pass the NET\u3010NUST_Prospectus_2026.pdf, Page 5\u3011"
     monkeypatch.setattr(agent, "LLM", _FakeLLM(raw))
-    response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown == f"NUST tuition is PKR 171,350 per semester{FEES}" + FEE_CONTEXT
-    assert response.citations == [FEES]
+    response = _ask(NET_QUESTION)
+    assert response.reply_markdown == f"Applicants must pass the NET{RULES}"
+    assert response.citations == [RULES]
 
 
-def test_invalid_llm_summary_falls_back_to_the_extractive_passages(monkeypatch, retrieval):
+def test_sensitive_question_is_quoted_and_never_paraphrased(monkeypatch, retrieval):
     retrieval(_evidence())
-    monkeypatch.setattr(agent, "LLM", _FakeLLM(f"NUST tuition is PKR 99,000. {FEES}"))
+    model = _FakeLLM(f"NUST tuition is PKR 171,350 per semester. {FEES}")
+    monkeypatch.setattr(agent, "LLM", model)
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown.startswith(f"Source: {FEES}")
-    assert "99,000" not in response.reply_markdown
-    assert response.citations == EVIDENCE
+    assert response.reply_markdown.startswith("Exact wording from the prospectus")
+    assert FEE_QUOTE in response.reply_markdown
+    assert "NUST tuition is" not in response.reply_markdown
+    assert response.citations == [FEES]
+    assert model.calls == 0  # neither routing nor summary used the model
+
+
+def test_summary_stating_a_sensitive_fact_is_replaced_by_quotes(monkeypatch, retrieval):
+    retrieval(_evidence())
+    monkeypatch.setattr(agent, "LLM", _FakeLLM(
+        f"Applicants need at least 60% marks in the NET. {RULES}"))
+    response = _ask(NET_QUESTION)
+    assert NET_QUOTE in response.reply_markdown
+    assert "Applicants need at least" not in response.reply_markdown
+
+
+def test_invalid_llm_summary_falls_back_to_quotes(monkeypatch, retrieval):
+    retrieval(_evidence())
+    monkeypatch.setattr(agent, "LLM", _FakeLLM(f"Applicants must pass the NET 3 times. {RULES}"))
+    response = _ask(NET_QUESTION)
+    assert NET_QUOTE in response.reply_markdown
+    assert "3 times" not in response.reply_markdown
 
 
 def test_summary_that_promises_admission_is_refused(monkeypatch, retrieval):
     retrieval(_evidence())
     monkeypatch.setattr(agent, "LLM", _FakeLLM(
-        f"Pass the NET with 60% marks and you are guaranteed admission. {RULES}"))
-    response = _ask("What marks do I need in the NET?")
+        f"Pass the NET and you are guaranteed admission. {RULES}"))
+    response = _ask(NET_QUESTION)
     assert response.reply_markdown.startswith(ADMISSION_REFUSAL.split(".")[0])
     assert response.citations == []
 
 
-def test_model_no_answer_returns_the_exact_fallback(monkeypatch, retrieval):
+def test_model_no_answer_over_verified_evidence_shows_the_quotes(monkeypatch, retrieval):
+    # Live FAST fee case: the model replied "Not found" although evidence was verified.
     retrieval(_evidence())
     monkeypatch.setattr(agent, "LLM", _FakeLLM("Not found in prospectus."))
-    response = _ask("What is the NUST hostel curfew?")
-    assert response.reply_markdown == FALLBACK
-    assert response.citations == []
+    response = _ask(NET_QUESTION)
+    assert NET_QUOTE in response.reply_markdown
+    assert response.citations == [RULES]
 
 
-def test_without_evidence_the_summary_model_is_not_called(monkeypatch, retrieval):
-    retrieval(RetrievalResult(found=False, answer_context=FALLBACK, citations=[]))
-    fake = _FakeLLM(f"NUST tuition is PKR 171,350. {FEES}")
-    monkeypatch.setattr(agent, "LLM", fake)
-    response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown == FALLBACK
-    assert fake.calls == 1  # the router only; the summary node never ran
+class _RecordingSearch:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def __call__(self, query, university=None, coverage_query=None):
+        self.calls.append((query, university, coverage_query))
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
 
-def test_provider_failure_during_summary_keeps_the_extractive_answer(monkeypatch, retrieval):
-    retrieval(_evidence())
+def test_rewrite_is_used_only_after_a_miss_and_keeps_the_original_subject(monkeypatch):
+    search = _RecordingSearch([
+        RetrievalResult(found=False, answer_context=FALLBACK, citations=[]), _evidence()])
+    monkeypatch.setattr(agent, "_real_search_prospectus", search)
+    model = _FakeLLM("NUST NET requirement")
+    monkeypatch.setattr(agent, "LLM", model)
+    agent.search_prospectus.invoke({"query": NET_QUESTION, "university": "NUST"})
+    assert search.calls[0] == (NET_QUESTION, "NUST", None)
+    assert search.calls[1] == ("NUST NET requirement", "NUST", NET_QUESTION)
 
-    class _RouterThenFail(_FakeLLM):
-        def invoke(self, messages):
-            self.calls += 1
-            if self.calls > 1:
-                raise OpenAIError("simulated provider outage")
-            return AIMessage(content="Searching.")
 
-    model = _RouterThenFail("")
+def test_no_rewrite_when_the_original_question_finds_evidence(monkeypatch):
+    search = _RecordingSearch([_evidence()])
+    monkeypatch.setattr(agent, "_real_search_prospectus", search)
+    model = _FakeLLM("unused")
+    monkeypatch.setattr(agent, "LLM", model)
+    agent.search_prospectus.invoke({"query": NET_QUESTION, "university": "NUST"})
+    assert len(search.calls) == 1 and model.calls == 0
+
+
+def test_without_evidence_after_the_rewrite_the_answer_is_the_fallback(monkeypatch):
+    search = _RecordingSearch([RetrievalResult(found=False, answer_context=FALLBACK,
+                                               citations=[])])
+    monkeypatch.setattr(agent, "_real_search_prospectus", search)
+    model = _FakeLLM("NUST tuition fee")
     monkeypatch.setattr(agent, "LLM", model)
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown.startswith(f"Source: {FEES}")
+    assert response.reply_markdown == FALLBACK
+    assert model.calls == 1  # the rewrite only; no summary without evidence
+    assert len(search.calls) == 2
+
+
+def test_provider_failure_during_summary_keeps_a_grounded_answer(monkeypatch, retrieval):
+    retrieval(_evidence())
+    model = _FakeLLM(OpenAIError("simulated provider outage"))
+    monkeypatch.setattr(agent, "LLM", model)
+    response = _ask(NET_QUESTION)
+    assert NET_QUOTE in response.reply_markdown
     # A temporary failure answers this turn locally; the model stays on for later turns.
     assert agent.LLM is model
 
 
 def test_transient_router_failure_does_not_switch_the_model_off(monkeypatch, retrieval):
     retrieval(_evidence())
-    summary = f"NUST tuition is PKR 171,350 per semester. {FEES}"
 
     class _FailOnce(_FakeLLM):
         def invoke(self, messages):
             self.calls += 1
             if self.calls == 1:
                 raise _ProviderError(429, "rate_limit_exceeded")
-            return AIMessage(content=summary)
+            return AIMessage(content=NET_SUMMARY)
 
     model = _FailOnce("")
     monkeypatch.setattr(agent, "LLM", model)
-    first = _ask("What is the NUST tuition fee?")
-    assert first.reply_markdown == summary + FEE_CONTEXT  # router fell back; summary ran
+    # No university named, so the model routes this turn.
+    first = _ask("What should I know about the NET?")
+    assert first.reply_markdown == NET_SUMMARY  # router fell back; the summary ran
     assert agent.LLM is model
 
 
 def test_permanent_provider_failure_switches_the_model_off(monkeypatch, retrieval):
     retrieval(_evidence())
     monkeypatch.setattr(agent, "LLM", _FakeLLM(_ProviderError(401)))
-    response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown.startswith(f"Source: {FEES}")
+    response = _ask(NET_QUESTION)
+    assert NET_QUOTE in response.reply_markdown
     assert agent.LLM is None  # monkeypatch restores it after the test
 
 
-def test_offline_answer_is_extractive_when_no_llm_is_configured(retrieval):
+def test_offline_answers_are_quotes_when_no_llm_is_configured(retrieval):
     retrieval(_evidence())
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown.startswith(f"Source: {FEES}")
-    assert response.citations == EVIDENCE
+    assert FEE_QUOTE in response.reply_markdown
+    assert response.citations == [FEES]
 
 
 def test_summary_node_ignores_failed_or_foreign_tool_output(monkeypatch):
     monkeypatch.setattr(agent, "LLM", _FakeLLM("unused"))
-    human = HumanMessage(content="What is the NUST fee?")
+    human = HumanMessage(content=NET_QUESTION)
     error = ToolMessage(content="Error: boom", tool_call_id="c1", name="search_prospectus",
                         status="error")
     merit = ToolMessage(content="78.75", tool_call_id="c2", name="calculate_merit_tool")
@@ -452,7 +504,7 @@ def test_all_unusable_providers_raise_so_the_caller_goes_offline(monkeypatch):
     assert first.calls == 1 and second.calls == 1
 
 
-def test_context_excerpt_keeps_the_line_that_gives_the_figure_its_meaning():
+def test_quote_keeps_the_line_that_gives_a_figure_its_meaning():
     # Real NUST_Prospectus_2025.pdf p2 wording: the 60% rule belongs to ACT/SAT seats.
     # A live summary once presented it as general NET eligibility (phase I3 finding).
     citation = "[NUST_Prospectus_2025.pdf, Page 2]"
@@ -460,24 +512,18 @@ def test_context_excerpt_keeps_the_line_that_gives_the_figure_its_meaning():
         f"Source: {citation}\n"
         "this option and compete for ACT/SAT seats by taking ACT/SAT Test and\n"
         "submitting the following scores:-\n"
-        "Minimum 60% aggregate marks each in SSC and HSSC OR equivalent exams."
+        "Minimum 60% aggregate marks each in SSC and HSSC OR equivalent exams.\n"
+        "The result of NET remains valid for current admission cycle only."
     )
-    summary = f"Candidates need at least 60% aggregate marks in SSC and HSSC. {citation}"
-    assert agent._validated_summary(summary, passages, [citation]) is not None
-    excerpts = agent._context_excerpts(summary, passages)
-    assert excerpts == [
+    quotes = agent._question_excerpts("What minimum aggregate marks are needed?", passages)
+    assert quotes == [
         '"this option and compete for ACT/SAT seats by taking ACT/SAT Test and submitting the '
         'following scores:- Minimum 60% aggregate marks each in SSC and HSSC OR equivalent '
         f'exams." {citation}'
     ]
 
 
-def test_context_excerpts_are_added_only_for_fee_eligibility_and_merit_topics(
-        monkeypatch, retrieval):
-    retrieval(_evidence())
-    summary = f"Applicants must pass the NET. {RULES}"
-    monkeypatch.setattr(agent, "LLM", _FakeLLM(summary))
-    plain = _ask("What does NUST say about the NET?")
-    assert plain.reply_markdown == summary
-    eligibility = _ask("What are the NUST eligibility criteria?")
-    assert eligibility.reply_markdown.startswith(summary + "\n\nSource excerpts (exact wording):")
+def test_quotes_are_verbatim_sentences_of_the_passages():
+    quotes = agent._question_excerpts("What is the NUST tuition fee?", PASSAGES)
+    assert quotes == [FEE_QUOTE]
+    assert agent._question_excerpts("What is the hostel curfew?", PASSAGES) == []

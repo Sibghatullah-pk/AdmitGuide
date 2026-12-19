@@ -184,13 +184,20 @@ def _squash(text: str) -> str:
 
 
 def _assert_passages_are_on_cited_pages(reply: str) -> None:
+    """Every passage or quoted sentence in the reply is text from its cited page."""
     passages = re.findall(
         r"Source: \[([^,\]]+), Page (\d+)\]\n(.*?)(?=\n\nSource: \[|\n\nThis is non-binding|\Z)",
         reply, re.S,
     )
-    assert passages
+    quotes = re.findall(r'^- "(.*)" \[([^,\]]+), Page (\d+)\]$', reply, re.M)
+    assert passages or quotes
     for name, page, body in passages:
         assert _squash(body)[:60] in _squash(_page_text(name, int(page)))
+    for text, name, page in quotes:
+        page_text = _squash(_page_text(name, int(page)))
+        for piece in text.split("…"):
+            if piece.strip():
+                assert _squash(piece) in page_text, (name, page, piece)
 
 
 @needs_index
@@ -246,3 +253,24 @@ def test_retriever_similarity_matches_chroma_distance():
 def test_university_filter_keeps_results_inside_that_university():
     result = retriever.search_prospectus("tuition fee per credit hour", university="COMSATS")
     assert all(c.startswith("[COMSATS_") for c in result.citations)
+
+
+@needs_index
+def test_fast_fee_question_quotes_the_per_credit_hour_fee():
+    response = run_counselor_turn("What is the FAST-NUCES tuition fee per credit hour?",
+                                  f"rag-{uuid4().hex}")
+    assert "BBA / BS Rs. 12,000" in response.reply_markdown
+    assert "[FAST_Fees_2026.pdf, Page 1]" in response.citations
+    _assert_passages_are_on_cited_pages(response.reply_markdown)
+
+
+@needs_index
+def test_nust_net_eligibility_never_shows_act_sat_conditions_without_their_context():
+    response = run_counselor_turn(
+        "What are the eligibility criteria for the NUST Entry Test (NET)?", f"rag-{uuid4().hex}")
+    assert response.reply_markdown != FALLBACK
+    for line in response.reply_markdown.splitlines():
+        if "Minimum 60% aggregate marks each in SSC and HSSC" in line:
+            assert "ACT/SAT" in line
+    _assert_passages_are_on_cited_pages(response.reply_markdown)
+

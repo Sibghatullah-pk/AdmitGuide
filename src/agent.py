@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
+from dataclasses import dataclass
 import logging
 import os
 import re
@@ -52,12 +54,21 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-_TRACING_KEY_PRESENT = bool(
-    os.getenv("LANGSMITH_API_KEY", "").strip() or os.getenv("LANGCHAIN_API_KEY", "").strip()
-)
+def tracing_opted_in() -> bool:
+    """LangSmith tracing is opt-in: ADMITGUIDE_TRACING=1 and a LangSmith key are both needed.
+
+    A key in .env alone never turns tracing on, and any LANGSMITH_TRACING or
+    LANGCHAIN_TRACING_V2 value is overwritten to match this decision.
+    """
+    key = os.getenv("LANGSMITH_API_KEY", "").strip() or os.getenv("LANGCHAIN_API_KEY", "").strip()
+    flag = os.getenv("ADMITGUIDE_TRACING", "").strip().lower() in {"1", "true", "yes"}
+    return flag and bool(key)
+
+
+TRACING_ENABLED = tracing_opted_in()
+os.environ["LANGSMITH_TRACING"] = "true" if TRACING_ENABLED else "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "true" if TRACING_ENABLED else "false"
 for _name, _value in {
-    # Tracing defaults on only when a LangSmith key exists; offline runs stay local.
-    "LANGSMITH_TRACING": "true" if _TRACING_KEY_PRESENT else "false",
     "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
     "LANGSMITH_AGENT_ID": "admitguide-g01",
     "LANGSMITH_AGENT_ENVIRONMENT": "local",
@@ -67,6 +78,8 @@ for _name, _value in {
     os.environ.setdefault(_name, _value)
 
 
+from src.presentation import NO_CUTOFF_REASON, ProgrammeCard, card_from_entry
+from src.retriever import UNIVERSITY_NAME_TERMS, _domain_patterns, _stem
 from src.retriever import search_prospectus as _real_search_prospectus
 from src.safety import (
     ADMISSION_REFUSAL,
@@ -138,15 +151,53 @@ def _retrieval_query(text: str) -> str:
     return cleaned if re.search(r"\w", cleaned) else text
 
 
+REWRITE_PROMPT = """Rewrite the student's question as one short search query for a university prospectus.
+Keep every university name, programme, test name and fee or eligibility term. Do not add facts,
+numbers or new subjects. Reply with the query only."""
+
+
+def _rewrite_query(question: str) -> str | None:
+    """One LLM rewrite for a search that found nothing; None when unavailable or unchanged."""
+    if LLM is None:
+        return None
+    try:
+        response = _invoke_with_provider_fallback(
+            lambda provider: provider,
+            [SystemMessage(content=REWRITE_PROMPT), HumanMessage(content=question)],
+            stage="query rewrite",
+        )
+    except OpenAIError as error:
+        _handle_provider_failure(error)
+        return None
+    except (ValueError, TypeError, RuntimeError):
+        return None
+    text = _normalize_model_text(_message_text(response)).strip().strip('"').splitlines()
+    rewritten = text[0].strip() if text else ""
+    if not rewritten or len(rewritten) > 200 or rewritten.lower() == question.strip().lower():
+        return None
+    return rewritten
+
+
+def _search_once(query: str, university: str | None, coverage: str | None = None):
+    kwargs = {"coverage_query": coverage} if coverage else {}
+    result = _real_search_prospectus(query=query, university=university, **kwargs)
+    if not isinstance(result, RetrievalResult):
+        result = RetrievalResult.model_validate(result)
+    return result
+
+
 @tool
 def search_prospectus(query: str, university: str | None = None) -> dict[str, Any]:
     """Search the local prospectus corpus and return closed-world cited evidence."""
     try:
-        result = _real_search_prospectus(
-            query=_retrieval_query(query), university=university
-        )
-        if not isinstance(result, RetrievalResult):
-            result = RetrievalResult.model_validate(result)
+        original = _retrieval_query(query)
+        result = _search_once(original, university)
+        if not result.found:
+            # Rewriting is used only after the student's own wording found nothing,
+            # and the evidence must still cover the original question's subject.
+            rewritten = _rewrite_query(original)
+            if rewritten:
+                result = _search_once(rewritten, university, coverage=original)
         return result.model_dump()
     except Exception as error:  # noqa: BLE001 - any retrieval failure means "no evidence"
         # A broken index or malformed result must not crash the turn or invent evidence.
@@ -167,6 +218,8 @@ class AgentState(TypedDict, total=False):
     student_profile: StudentProfile
     latest_citations: list[str]
     latest_recommendations: list[ProgramRecommendation]
+    # Display cards (ProgrammeCard.to_dict) for this turn's programme options.
+    latest_programme_cards: list[dict[str, Any]]
     # Per-turn bookkeeping written by extract_profile_node and reset every turn.
     profile_updates: list[str]
     profile_issues: list[str]
@@ -181,6 +234,17 @@ def llm_disabled() -> bool:
 
 # The OpenAI client retries rate limits (429) and server errors with backoff.
 LLM_MAX_RETRIES = 4
+
+
+# Provider order, comma separated. Groq is preferred by default; names not listed
+# are not used even when their key is set.
+DEFAULT_PROVIDER_ORDER = "groq,gemini,openai"
+
+
+def provider_order() -> list[str]:
+    raw = os.getenv("ADMITGUIDE_LLM_PROVIDERS", DEFAULT_PROVIDER_ORDER)
+    names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    return [n for n in dict.fromkeys(names) if n in {"groq", "gemini", "openai"}]
 
 
 def _build_llm_providers() -> list[tuple[str, Any]]:
@@ -198,9 +262,9 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
         logger.warning("langchain-openai is unavailable; using local deterministic fallback.")
         return []
 
-    providers: list[tuple[str, Any]] = []
+    built: dict[str, tuple[str, Any]] = {}
     if gemini_key:
-        providers.append((
+        built["gemini"] = ((
             "Gemini",
             ChatOpenAI(
                 api_key=gemini_key,
@@ -213,7 +277,7 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
 
     groq_key = groq_key or (openai_key if openai_key.startswith("gsk_") else "")
     if groq_key:
-        providers.append((
+        built["groq"] = ((
             "Groq",
             ChatOpenAI(
                 api_key=groq_key,
@@ -226,7 +290,7 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
         ))
 
     if openai_key.startswith("sk-"):
-        providers.append((
+        built["openai"] = ((
             "OpenAI",
             ChatOpenAI(
                 api_key=openai_key,
@@ -235,7 +299,16 @@ def _build_llm_providers() -> list[tuple[str, Any]]:
                 max_retries=LLM_MAX_RETRIES,
             ),
         ))
-    return providers
+    return [built[name] for name in provider_order() if name in built]
+
+
+def provider_model(name: str) -> str:
+    """The model a provider uses, for status display."""
+    return {
+        "Groq": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        "Gemini": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "OpenAI": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+    }.get(name, "")
 
 
 LLM_PROVIDERS = _build_llm_providers()
@@ -292,9 +365,23 @@ def _is_permanent_provider_error(error: Exception) -> bool:
     )
 
 
+# Model calls made during the current turn: (stage, provider, outcome). Reset by
+# run_counselor_turn_with_details so the UI can show what each turn actually used.
+_TURN_EVENTS: contextvars.ContextVar[list[tuple[str, str, str]] | None] = (
+    contextvars.ContextVar("admitguide_turn_events", default=None)
+)
+
+
+def _record(stage: str, provider: str, outcome: str) -> None:
+    events = _TURN_EVENTS.get()
+    if events is not None:
+        events.append((stage, provider, outcome))
+
+
 def _invoke_with_provider_fallback(
     runnable_factory: Any,
     inputs: Any,
+    stage: str = "model",
 ) -> Any | None:
     """Invoke configured providers in order, leaving local handling to the caller."""
     global ACTIVE_LLM_PROVIDER
@@ -310,8 +397,10 @@ def _invoke_with_provider_fallback(
         try:
             response = runnable_factory(provider).invoke(inputs)
             ACTIVE_LLM_PROVIDER = name
+            _record(stage, name, "ok")
             return response
         except OpenAIError as error:
+            _record(stage, name, f"failed ({type(error).__name__})")
             logger.warning("%s provider request failed (%s); trying the next provider.",
                            name, type(error).__name__)
             if configured and _is_permanent_provider_error(error):
@@ -766,6 +855,7 @@ def _llm_profile_updates(existing: StudentProfile, text: str) -> dict[str, Any]:
                     f"Student message: {text}"
                 )),
             ],
+            stage="profile extraction",
         )
         if extracted is None:
             return {}
@@ -1049,12 +1139,18 @@ def router_agent_node(state: AgentState) -> AgentState:
         return {"messages": [AIMessage(content=reply)], "reply_kind": "deterministic"}
     if _is_recommendation_request(lowered):
         return {"reply_kind": "recommend"}
+    if _is_explicit_prospectus_question(text):
+        # The student's own question goes straight to retrieval; the model is not
+        # asked to choose or reword the search for a clear prospectus question.
+        return {"messages": [_search_call(text, _mentioned_university(lowered))],
+                "reply_kind": "tool"}
 
     if LLM is not None:
         try:
             response = _invoke_with_provider_fallback(
                 lambda provider: provider.bind_tools(BOUND_TOOLS),
                 [SystemMessage(content=SYSTEM_PROMPT), *messages],
+                stage="routing",
             )
             if isinstance(response, AIMessage):
                 if any(call.get("name") == "recommend_programmes_tool"
@@ -1093,15 +1189,40 @@ def router_agent_node(state: AgentState) -> AgentState:
         return {"messages": [AIMessage(content=_HELP_TEXT)], "reply_kind": "deterministic"}
 
     # Closed world: every other question is answered only from retrieved evidence.
-    return {"messages": [AIMessage(
-        content="",
-        tool_calls=[{
-            "name": "search_prospectus",
-            "args": {"query": text, "university": _mentioned_university(lowered)},
-            "id": "search_prospectus",
-            "type": "tool_call",
-        }],
-    )], "reply_kind": "tool"}
+    return {"messages": [_search_call(text, _mentioned_university(lowered))],
+            "reply_kind": "tool"}
+
+
+def _search_call(text: str, university: str | None) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{
+        "name": "search_prospectus",
+        "args": {"query": text, "university": university},
+        "id": "search_prospectus",
+        "type": "tool_call",
+    }])
+
+
+_ADMISSIONS_TERM_RE = re.compile(
+    r"\b(?:fees?|tuition|charges?|deposit|dues|eligib\w*|criteria|requirements?|required"
+    r"|minimum|admissions?|apply|application|tests?|exam|NET|NTS|NAT|CBT|SAT|ACT"
+    r"|programmes?|programs?|degrees?|BS|BBA|scholarships?|hostels?|campus(?:es)?|seats"
+    r"|merit|deadlines?|schedule|credit\s+hours?|semesters?|documents?|refund)\b",
+    re.IGNORECASE,
+)
+_QUESTION_START_RE = re.compile(
+    r"^\s*(?:what|which|how|when|where|who|why|does|do|is|are|can|could|tell|explain"
+    r"|list|state|summari[sz]e|describe|show|give)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explicit_prospectus_question(text: str) -> bool:
+    """A question that names a supported university and an admissions subject."""
+    return bool(
+        _mentioned_university(text.lower())
+        and _ADMISSIONS_TERM_RE.search(text)
+        and ("?" in text or _QUESTION_START_RE.match(text))
+    )
 
 
 def _with_saved_profile(response: AIMessage, profile: StudentProfile) -> AIMessage:
@@ -1179,6 +1300,8 @@ def grounded_summary_node(state: AgentState) -> AgentState:
         return {}
     passages, _citations = verified
     question = _latest_human_text(turn)
+    if is_sensitive_topic(question):
+        return {}  # sensitive facts are quoted, never paraphrased; no model call needed
     try:
         response = _invoke_with_provider_fallback(
             lambda provider: provider,
@@ -1186,6 +1309,7 @@ def grounded_summary_node(state: AgentState) -> AgentState:
                 SystemMessage(content=SYNTHESIS_PROMPT),
                 HumanMessage(content=f"Question: {question}\n\nPassages:\n\n{passages}"),
             ],
+            stage="summary",
         )
     except OpenAIError as error:
         _handle_provider_failure(error)
@@ -1345,20 +1469,21 @@ def _aggregate_status(universities: list[str], profile: StudentProfile) -> tuple
     return lines, list(dict.fromkeys(asks))
 
 
-def _recommendation_reply(
+def build_programme_options(
     text: str, profile: StudentProfile
-) -> tuple[str, list[ProgramRecommendation], list[str]]:
+) -> tuple[str, list[ProgramRecommendation], list[str], list[ProgrammeCard]]:
     """Programme options from the verified catalog only, assessed deterministically.
 
-    Returns (reply, ranked recommendations, citations). A programme is ranked only
-    against a cited historical closing merit; every other matching programme is
-    listed as unassessed with the reason, and no tier is invented for it.
+    Returns (reply, ranked recommendations, citations, display cards). A programme
+    is ranked only against a cited historical closing merit; every other matching
+    programme is unassessed with the reason, and no tier is invented for it.
     """
     university = _mentioned_university(text.lower())
     entries, notes = select_entries(verified_catalog(), profile, university)
     if not entries:
         reason = " ".join(notes) or "No verified programme evidence matches this request."
-        return f"{reason} I can only suggest programmes that the university documents list.", [], []
+        return (f"{reason} I can only suggest programmes that the university documents list.",
+                [], [], [])
 
     report = assess_programmes(profile, [to_candidate(entry) for entry in entries])
     by_key = {entry_key(entry): entry for entry in entries}
@@ -1395,11 +1520,18 @@ def _recommendation_reply(
             )
         parts.append("Compared with a cited historical closing merit:\n" + "\n".join(ranked_lines))
 
+    reasons = {entry_key_of(item.programme): item.reason for item in report.unassessed}
     unassessed = sorted(
         (by_key[entry_key_of(item.programme)] for item in report.unassessed),
         key=lambda e: (not any(c in e.campus.casefold() for c in cities),
                        entries.index(e)),
     )
+    cards = [card_from_entry(by_key[entry_key_of(rec)], profile, rec) for rec in report.ranked]
+    cards += [
+        card_from_entry(entry, profile, reason=(
+            NO_CUTOFF_REASON if entry.closing_merit is None else reasons[entry_key(entry)]))
+        for entry in unassessed
+    ]
     if unassessed:
         shown = unassessed[:MAX_LISTED_OPTIONS]
         option_lines = []
@@ -1415,7 +1547,7 @@ def _recommendation_reply(
     if asks:
         parts.append("To calculate the missing aggregates, please share " + "; ".join(asks) + ".")
     reply = "\n\n".join(parts)
-    return reply, list(report.ranked), list(dict.fromkeys(citations))
+    return reply, list(report.ranked), list(dict.fromkeys(citations)), cards
 
 
 def entry_key_of(programme: ProgramRecommendation) -> tuple[str, str, str]:
@@ -1430,66 +1562,164 @@ def recommendation_node(state: AgentState) -> AgentState:
     text = _latest_human_text(state.get("messages", []))
     profile = state.get("student_profile") or StudentProfile()
     try:
-        reply, ranked, citations = _recommendation_reply(text, profile)
+        reply, ranked, citations, cards = build_programme_options(text, profile)
     except (MeritValidationError, ValueError) as error:
         logger.warning("Recommendation failed: %s", type(error).__name__)
-        reply, ranked, citations = (
+        reply, ranked, citations, cards = (
             "I couldn't build programme options from the saved profile. Please check "
-            "your marks and preferences.", [], [])
+            "your marks and preferences.", [], [], [])
     return {
         "messages": [AIMessage(content=reply)],
         "latest_recommendations": ranked,
         "latest_citations": citations,
+        "latest_programme_cards": [card.to_dict() for card in cards],
     }
 
 
 # Topics where a paraphrase can keep every number right and still change the
-# meaning (whose fee, which criterion, which year). Summaries on these topics
-# keep the exact source lines next to the model's wording.
+# meaning (whose fee, which criterion, which year). Answers on these topics are
+# exact sentences from the verified passages, never a model's paraphrase.
 _CONTEXT_TOPIC_RE = re.compile(
     r"\bfees?\b|\btuition\b|\bcharges?\b|\bdues\b|\beligib|\bcriteri|\brequire"
     r"|\bminimum\b|\bmerit\b|\baggregate\b|\bclosing\b|\bcut-?off\b|\bmarks\b|%",
     re.IGNORECASE,
 )
-MAX_CONTEXT_EXCERPTS = 6
-# PDF lines are short layout lines; a qualifier ("for ACT/SAT seats") is often two
-# lines above the figure it governs.
-CONTEXT_LINES_BEFORE = 2
+_QUOTE_STOPWORDS = frozenset({
+    "what", "which", "does", "the", "and", "for", "are", "with", "from", "that", "this",
+    "your", "about", "tell", "there", "have", "their", "will", "into", "say", "says",
+    "please", "cite", "exact", "source", "page", "give", "show", "list", "much", "many",
+    "how", "when", "where", "who", "why", "can", "could", "should", "would", "need",
+    "explain", "describe", "state", "summarise", "summarize", "university", "universities",
+    "prospectus", "evidence", "retrieved", "only", "using", "its", "is", "of", "in", "to",
+    "a", "an", "do", "me", "my", "i", "per", "entry", "test", "tests",
+}) | frozenset(UNIVERSITY_NAME_TERMS)
+# Units that state something (a rule, an amount, an option) rather than a heading.
+_STATEMENT_RE = re.compile(
+    r"\b(?:is|are|was|were|be|been|can|must|will|shall|should|may|has|have|need|needs"
+    r"|remains?|offers?|appear|required|requires?|apply|payable|charged|contribute)\b"
+)
+# No sentence break after these abbreviations ("Rs. 12,000", "w.e.f. Fall").
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!Rs\.)(?<!No\.)(?<!e\.g\.)(?<!i\.e\.)(?<!w\.e\.f\.)(?<!Engg\.)(?<!Dr\.)"
+    r"(?<=[.!?;])\s+(?=[A-Z0-9(])|(?<=:-)\s+|(?<=:)\s+(?=[A-Z])"
+)
+MAX_QUOTES = 5
+MAX_QUOTE_CHARS = 420
 
 
-def _line_numbers(text: str) -> set[str]:
-    return {_norm_number(t) for t in _NUMBER_TOKEN_RE.findall(text)}
+def is_sensitive_topic(text: str) -> bool:
+    """Fees, eligibility, requirements and merit: facts shown only in exact wording."""
+    return bool(_CONTEXT_TOPIC_RE.search(text))
 
 
-def _line_words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z]{4,}", text.lower()))
+WRAP_LINE_CHARS = 60
 
 
-def _context_excerpts(summary: str, passages: str) -> list[str]:
-    """Exact passage lines behind each cited summary sentence, with the two lines before.
+def _passage_sentences(body: str) -> list[str]:
+    """Sentences and table rows of one passage.
 
-    The best line shares the most numbers with the sentence, then the most words.
-    Every returned line is copied verbatim from this turn's verified passages.
+    A long PDF line that ends without punctuation is a wrapped sentence and is
+    joined to the next line; short lines (table rows, headings) stay separate.
     """
-    by_citation = _passages_by_citation(passages)
-    excerpts: list[str] = []
-    for sentence in (part.strip() for part in _SENTENCE_END_RE.split(summary)):
-        cited = [_canonical_citation(*m) for m in CITATION_LIKE_RE.findall(sentence)]
-        claim = CITATION_LIKE_RE.sub(" ", sentence)
-        numbers, words = _line_numbers(claim), _line_words(claim)
-        for citation in dict.fromkeys(cited):
-            lines = [line.strip() for line in by_citation.get(citation, "").splitlines()
-                     if line.strip()]
-            if not lines:
-                continue
-            scores = [(len(numbers & _line_numbers(line)), len(words & _line_words(line)))
-                      for line in lines]
-            best = max(range(len(lines)), key=lambda i: scores[i])
-            if scores[best] == (0, 0):
-                continue
-            text = " ".join(lines[max(0, best - CONTEXT_LINES_BEFORE): best + 1])
-            excerpts.append(f'"{text}" {citation}')
-    return list(dict.fromkeys(excerpts))[:MAX_CONTEXT_EXCERPTS]
+    units: list[str] = []
+    current = ""
+    for raw in body.splitlines():
+        line = re.sub(r"\s{2,}", " ", raw).strip()
+        if not line:
+            continue
+        current = f"{current} {line}".strip() if current else line
+        if len(line) < WRAP_LINE_CHARS or line.endswith((".", ":", ";", "!", "?", ":-")):
+            units.append(current)
+            current = ""
+    if current:
+        units.append(current)
+    sentences: list[str] = []
+    for unit in units:
+        parts = _SENTENCE_SPLIT_RE.split(unit)
+        sentences += [part.strip() for part in parts if len(part.strip()) > 2]
+    return sentences
+
+
+def _introduces_next(sentence: str) -> bool:
+    return sentence.rstrip().endswith((":", ":-", "following", "as follows"))
+
+
+def _clip(sentence: str, terms: list[re.Pattern[str]]) -> str:
+    """A long sentence (often a table run) is cut to a window around its first match."""
+    if len(sentence) <= MAX_QUOTE_CHARS:
+        return sentence
+    starts = [m.start() for t in terms for m in [t.search(sentence)] if m]
+    centre = min(starts) if starts else 0
+    start = max(0, centre - MAX_QUOTE_CHARS // 2)
+    end = min(len(sentence), start + MAX_QUOTE_CHARS)
+    return ("…" if start else "") + sentence[start:end].strip() + ("…" if end < len(sentence) else "")
+
+
+def _question_excerpts(question: str, passages: str) -> list[str]:
+    """Verbatim sentences that answer ``question``, each with its citation.
+
+    Short subject terms (NET, fee, CBT, ...) weigh 3, other question words 1. A
+    sentence is kept when it scores at least 60% of the best one. A sentence that
+    is introduced by the one before it ("... submitting the following scores:-")
+    keeps that introduction, so a figure never loses the condition it belongs to.
+    """
+    domain = _domain_patterns(question, frozenset(UNIVERSITY_NAME_TERMS))
+    words = {
+        _stem(w) for w in re.findall(r"[a-z]{3,}", question.lower())
+        if w not in _QUOTE_STOPWORDS
+    }
+    word_patterns = [re.compile(rf"(?i)\b{re.escape(w)}") for w in words]
+    # (score, order, citation, quote, intro, continuation)
+    scored: list[tuple[int, int, str, str, str, str]] = []
+    order = 0
+    for citation, body in _SOURCE_PASSAGE_RE.findall(passages):
+        sentences = _passage_sentences(body)
+        for index, sentence in enumerate(sentences):
+            score = 3 * sum(bool(p.search(sentence)) for p in domain)
+            score += sum(bool(p.search(sentence)) for p in word_patterns)
+            if len(sentence) > 300:
+                score -= 2  # long runs are usually page layout, not a statement
+            if sentence.isupper():
+                score -= 3  # a heading names a topic but states nothing
+            elif not _STATEMENT_RE.search(sentence):
+                score -= 1
+            previous = sentences[index - 1] if index else ""
+            following = sentences[index + 1] if index + 1 < len(sentences) else ""
+            intro = previous if _introduces_next(previous) else ""
+            continuation = following if _introduces_next(sentence) else ""
+            scored.append((score, order, citation, sentence, intro, continuation))
+            order += 1
+    if not scored:
+        return []
+    best = max(item[0] for item in scored)
+    if best < 2:
+        return []
+    keep = [item for item in scored if item[0] >= max(2, 0.6 * best)]
+    keep = sorted(sorted(keep, key=lambda item: -item[0])[:MAX_QUOTES], key=lambda item: item[1])
+    quotes = []
+    for _score, _order, citation, sentence, intro, continuation in keep:
+        text = " ".join(_clip(part, domain) for part in (intro, sentence, continuation) if part)
+        quotes.append(f'"{text}" {citation}')
+    return list(dict.fromkeys(quotes))
+
+
+def _quoted_answer(question: str, passages: str) -> tuple[str, list[str]] | None:
+    """An answer made only of exact sentences from the verified passages."""
+    quotes = _question_excerpts(question, passages)
+    if not quotes:
+        return None
+    citations = list(dict.fromkeys(m.group(0) for q in quotes for m in [QUOTE_CITATION_RE.search(q)] if m))
+    body = "\n".join(f"- {quote}" for quote in quotes)
+    table_row = any(
+        len(_NUMBER_TOKEN_RE.findall(q)) >= 2 and not _STATEMENT_RE.search(q) for q in quotes
+    )
+    note = ("\n\nSome lines are table rows; open the source evidence to read the column "
+            "headings with them." if table_row else "")
+    return ("Exact wording from the prospectus (no paraphrase for fees, eligibility "
+            f"and merit):\n{body}{note}"), citations
+
+
+QUOTE_CITATION_RE = re.compile(r"\[[^\[\]\n]+, Page [^\]\n]+\]$")
 
 
 tool_node = ToolNode(BOUND_TOOLS)
@@ -1632,19 +1862,30 @@ def safety_guardrail_node(state: AgentState) -> AgentState:
                  if isinstance(m, AIMessage) and m.name == SUMMARY_MESSAGE_NAME),
                 None,
             )
-            if verified and summary is not None:
+            quoted = _quoted_answer(current_text, verified[0]) if verified else None
+            if verified and is_sensitive_topic(current_text):
+                # Fees, eligibility and merit: exact sentences, never a paraphrase.
+                if quoted:
+                    answer, citations = quoted
+            elif verified and summary is not None:
                 checked = _validated_summary(_message_text(summary), *verified)
                 if checked is None:
                     logger.warning("LLM summary failed grounding checks; using the passages.")
+                    if quoted:
+                        answer, citations = quoted
+                elif checked[0] == FALLBACK:
+                    # The retriever found verified passages on this subject; show their
+                    # exact wording instead of discarding them.
+                    logger.warning("Model found no answer in verified passages; quoting them.")
+                    if quoted:
+                        answer, citations = quoted
+                elif is_sensitive_topic(checked[0]):
+                    if quoted:
+                        answer, citations = quoted
                 else:
                     answer, citations = checked
-                    if answer != FALLBACK and (
-                        _CONTEXT_TOPIC_RE.search(current_text) or _CONTEXT_TOPIC_RE.search(answer)
-                    ):
-                        excerpts = _context_excerpts(answer, verified[0])
-                        if excerpts:
-                            answer = (f"{answer}\n\nSource excerpts (exact wording):\n"
-                                      + "\n".join(f"- {e}" for e in excerpts))
+            elif quoted:
+                answer, citations = quoted
     elif state.get("reply_kind") == "recommend":
         answer = draft
         citations = [c for c in state.get("latest_citations", []) if is_valid_citation(c)]
@@ -1720,17 +1961,70 @@ def build_graph() -> Any:
 GRAPH = build_graph()
 
 
-def run_counselor_turn(
+@dataclass(frozen=True)
+class TurnDetails:
+    """What one turn used, for display. Not part of the shared schema.
+
+    ``model_status`` says whether a model answered, which one, or why the turn
+    was local. ``evidence`` holds (citation, passage) pairs for the citations
+    returned this turn; ``programme_cards`` holds this turn's programme options.
+    """
+
+    model_status: str
+    model_events: tuple[str, ...]
+    local_fallback: bool
+    evidence: tuple[tuple[str, str], ...]
+    programme_cards: tuple[ProgrammeCard, ...]
+
+
+def model_readiness() -> str:
+    """Configured model state before any turn, for the page header."""
+    if llm_disabled():
+        return "Offline mode (ADMITGUIDE_OFFLINE=1): local deterministic answers"
+    if not LLM_PROVIDERS:
+        return "No model key configured: local deterministic answers"
+    if LLM is None:
+        return "Model switched off after a permanent provider error: local answers"
+    name = next((n for n, _ in LLM_PROVIDERS if n not in _UNUSABLE_PROVIDERS), LLM_PROVIDERS[0][0])
+    return f"{name} ({provider_model(name)}) preferred; deterministic paths need no model"
+
+
+def _model_status(events: list[tuple[str, str, str]]) -> tuple[str, bool]:
+    used = [(stage, name) for stage, name, outcome in events if outcome == "ok"]
+    failed = [(stage, name, outcome) for stage, name, outcome in events if outcome != "ok"]
+    if used:
+        names = list(dict.fromkeys(name for _, name in used))
+        stages = ", ".join(dict.fromkeys(stage for stage, _ in used))
+        label = " / ".join(f"{n} ({provider_model(n)})" if provider_model(n) else n
+                           for n in names)
+        suffix = f"; {len(failed)} failed attempt(s) before" if failed else ""
+        return f"Answered with {label}: {stages}{suffix}", False
+    if failed:
+        stage, name, outcome = failed[-1]
+        return f"Local fallback: {name} {outcome} during {stage}", True
+    if LLM is None and LLM_PROVIDERS and not llm_disabled():
+        return "Local fallback: model switched off after a permanent provider error", True
+    return "Local deterministic answer (no model call this turn)", False
+
+
+def _turn_evidence(messages: list[BaseMessage], citations: list[str]) -> tuple[tuple[str, str], ...]:
+    turn = _current_turn(messages)
+    outputs = [m for m in turn if isinstance(m, ToolMessage) and m.name == "search_prospectus"]
+    if not outputs or not citations:
+        return ()
+    verified = _verified_evidence(str(outputs[-1].content))
+    if not verified:
+        return ()
+    by_citation = _passages_by_citation(verified[0])
+    return tuple((c, by_citation[c].strip()) for c in citations if c in by_citation)
+
+
+def run_counselor_turn_with_details(
     user_message: str,
     thread_id: str,
     profile: StudentProfile | None = None,
-) -> CounselorResponse:
-    """Public UI entrypoint. State is persisted per thread_id by InMemorySaver.
-
-    ``profile`` is optional. The UI passes its sidebar profile so that manual
-    edits reach the agent; facts in ``user_message`` are applied on top of it.
-    Without it, the profile saved for ``thread_id`` is used.
-    """
+) -> tuple[CounselorResponse, TurnDetails]:
+    """Like run_counselor_turn, plus what the turn used (model, evidence, cards)."""
     config = {
         "configurable": {"thread_id": thread_id},
         "metadata": {"thread_id": thread_id},
@@ -1740,7 +2034,12 @@ def run_counselor_turn(
         if not isinstance(profile, StudentProfile):
             raise TypeError("profile must be a StudentProfile.")
         inputs["student_profile"] = profile
-    result = GRAPH.invoke(inputs, config=config)
+    events: list[tuple[str, str, str]] = []
+    token = _TURN_EVENTS.set(events)
+    try:
+        result = GRAPH.invoke(inputs, config=config)
+    finally:
+        _TURN_EVENTS.reset(token)
     profile = result.get("student_profile") or StudentProfile()
     # The guardrail always writes this turn's final message last; reading only that
     # message means a failed turn can never return an earlier turn's answer.
@@ -1752,10 +2051,37 @@ def run_counselor_turn(
 
     recommendations = result.get("latest_recommendations", [])
     disclaimer_attached = "non-binding" in answer.lower()
-    return CounselorResponse(
+    response = CounselorResponse(
         reply_markdown=answer,
         updated_profile=profile,
         recommendations=recommendations,
         citations=citations,
         safety_disclaimer_attached=disclaimer_attached,
     )
+    recommend_turn = result.get("reply_kind") == "recommend" and answer != ADMISSION_REFUSAL
+    cards = tuple(
+        ProgrammeCard.from_dict(card) for card in result.get("latest_programme_cards", [])
+    ) if recommend_turn else ()
+    status, local_fallback = _model_status(events)
+    details = TurnDetails(
+        model_status=status,
+        model_events=tuple(f"{stage}: {name} {outcome}" for stage, name, outcome in events),
+        local_fallback=local_fallback,
+        evidence=_turn_evidence(messages, citations),
+        programme_cards=cards,
+    )
+    return response, details
+
+
+def run_counselor_turn(
+    user_message: str,
+    thread_id: str,
+    profile: StudentProfile | None = None,
+) -> CounselorResponse:
+    """Public UI entrypoint. State is persisted per thread_id by InMemorySaver.
+
+    ``profile`` is optional. The UI passes its sidebar profile so that manual
+    edits reach the agent; facts in ``user_message`` are applied on top of it.
+    Without it, the profile saved for ``thread_id`` is used.
+    """
+    return run_counselor_turn_with_details(user_message, thread_id, profile)[0]

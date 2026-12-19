@@ -43,7 +43,7 @@ def _turns(*messages: str, profile: StudentProfile | None = None):
 def retrieval(monkeypatch):
     """Replace the retriever with a stub returning ``result`` for every query."""
     def install(result):
-        def fake(query, university=None):
+        def fake(query, university=None, coverage_query=None):
             if isinstance(result, Exception):
                 raise result
             return result
@@ -277,7 +277,8 @@ def _evidence(citation: str, text: str = "Applicants must take the NET.") -> Ret
 def test_verified_pdf_and_txt_evidence_is_answered_with_its_citation(retrieval, citation):
     retrieval(_evidence(citation))
     (response,) = _turns("What does NUST require for the NET?")
-    assert response.reply_markdown.startswith(f"Source: {citation}")
+    # Requirements are quoted verbatim with their citation (phase I5).
+    assert f'"Applicants must take the NET." {citation}' in response.reply_markdown
     assert response.citations == [citation]
 
 
