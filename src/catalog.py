@@ -1,52 +1,43 @@
-"""Source-verified programme catalog and candidate builder (phase I4).
+"""Programme catalogue built from the verified official facts (phases I4 and I8).
 
-Every catalog entry is copied from the university documents in data/raw_pdfs and
-carries verbatim excerpts with [source_file, Page N] citations. At load time
-each excerpt is checked against the text of the cited PDF page; an entry whose
+Every entry joins facts from data/official_facts.json: where a programme runs, its
+fees, its eligibility rule and, where published, a closing merit. Each part keeps its
+own excerpt and [source_file, Page N] citation, because they come from different
+documents. At load time every excerpt is checked against the cited page; an entry whose
 evidence cannot be found there is dropped, never repaired or guessed.
 
 Rules:
-- No programme, campus, fee or historical closing merit is written here unless
-  an excerpt on the cited page states it.
 - Fees keep the unit the document uses (per semester, per credit hour, first
-  semester). They are never converted to an annual figure, so
-  ``annual_fee_pkr`` is set only for a fee the document states per year.
-- None of the current documents publishes a historical closing merit, so no
-  real entry has one and every real option is reported as unassessed.
+  semester). They are never converted to an annual figure, so ``annual_fee_pkr`` is set
+  only for a fee the document states per year.
+- A fee or closing merit published for one campus is removed when the programme is
+  shown at another campus.
+- A closing merit is used for ranking only when its source also states the entry test
+  behind it and it is the final list. No collected list does, so every published figure
+  is information only (``listed_merits``), with the reason it is not compared.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Sequence
 
-from src.request_filters import ProgrammeRequest
+from src.answers import NOT_COMPARABLE, closing_figure
+from src.facts import GAP, Excerpt, Fact, excerpt_on_page, find_facts, normalize_text  # noqa: F401
+from src.request_filters import ProgrammeRequest, mentioned_fields
 from src.schemas import ProgramRecommendation, StudentProfile
-from src.tools import CITATION_PATTERN, normalize_university
+from src.sources import DOCUMENT_DIR
+from src.tools import normalize_university
 
 logger = logging.getLogger(__name__)
 
-PDF_DIR = Path(__file__).resolve().parent.parent / "data" / "raw_pdfs"
+PDF_DIR = DOCUMENT_DIR
 
-# Excerpt pieces separated by this marker must appear on the page in this order,
-# each within MAX_GAP normalised characters of the previous one.
-GAP = " … "
-MAX_GAP = 800  # long enough for a table header and a row further down
 CAMPUS_NOT_STATED = "Campus not stated in the cited source"
-
-
-@dataclass(frozen=True)
-class Excerpt:
-    """Verbatim text from one page. ``label`` says what the excerpt shows."""
-
-    label: str
-    text: str
-    citation: str
 
 
 @dataclass(frozen=True)
@@ -55,12 +46,19 @@ class FeeEvidence:
     unit: str  # as stated: "per semester", "per credit hour", "first semester", "per year"
     description: str
     excerpt: Excerpt
+    campus: Optional[str] = None  # set when the source gives the fee for one campus only
+    campus_basis: Optional[Excerpt] = None  # why the campus was inferred, when it was
 
 
 @dataclass(frozen=True)
 class ClosingMeritEvidence:
     value: float  # percentage as published
     excerpt: Excerpt
+    campus: Optional[str] = None
+    label: str = ""  # cycle and list, for example "Spring 2025 final closing merit"
+    text: str = ""  # the figure as printed, with "%" only when the source prints it
+    note: str = ""  # why the figure is not compared with the student's aggregate
+    campus_basis: Optional[Excerpt] = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +75,11 @@ class CatalogEntry:
     notes: tuple[str, ...] = field(default_factory=tuple)
     # Every city the campus evidence lists for this programme, when there are several.
     campuses: tuple[str, ...] = ()
+    # How each of those cities is shown ("SEECS, Islamabad"), in the same order.
+    campus_labels: tuple[str, ...] = ()
+    group: str = ""  # "computing", "engineering", "business" or "sciences"
+    # Published closing merits that are not comparable (first list, entry test not stated).
+    listed_merits: tuple[ClosingMeritEvidence, ...] = ()
 
     def excerpts(self) -> tuple[Excerpt, ...]:
         found = [self.programme]
@@ -86,7 +89,9 @@ class CatalogEntry:
         found += list(self.eligibility)
         if self.closing_merit:
             found.append(self.closing_merit.excerpt)
-        return tuple(found)
+        found += [merit.excerpt for merit in self.listed_merits]
+        found += [item.campus_basis for item in (*self.fees, *self.listed_merits) if item.campus_basis]
+        return tuple(dict.fromkeys(found))
 
     def annual_fee_pkr(self) -> Optional[int]:
         """Only a fee the document states per year; other units are never converted."""
@@ -94,234 +99,87 @@ class CatalogEntry:
         return annual[0] if len(annual) == 1 else None
 
 
-def _cite(source: str, page: int) -> str:
-    return f"[{source}, Page {page}]"
+# --- Building entries from facts ------------------------------------------------
+
+_CAMPUS_NOTES = {
+    "not stated": "The sources do not name the campus for this programme.",
+    "site context": "Campus taken from the university's website structure; see the evidence.",
+}
 
 
-# --- Shared evidence -----------------------------------------------------------
-
-_NUST_FEE = FeeEvidence(
-    amount_pkr=216_750,
-    unit="per semester",
-    description="tuition, Engineering / Computing column, national students, 2026-27",
-    excerpt=Excerpt(
-        "Fee (national students, 2026-27)",
-        "Fee Structure for National Students (In PKR) for the year 2026-27: Engineering / "
-        "Computing / Natural Sciences / Applied Sciences/HND" + GAP
-        # The second amount of this row (302,950) is printed under another column:
-        # "Architecture, Social Sciences & Business Studies".
-        + "Tuition Fee (per semester) 216,750",
-        _cite("NUST_Fees_2026.pdf", 1),
-    ),
-)
-_NUST_NOTE = (
-    "The NUST guide lists academic qualifications per programme group, but the "
-    "extracted page layout does not pair them with programmes reliably, so none is quoted."
-)
-_FAST_FEE = FeeEvidence(
-    amount_pkr=12_000,
-    unit="per credit hour",
-    description="tuition for BBA / BS, academic year 2026-27",
-    excerpt=Excerpt(
-        "Fee (2026-27)",
-        "For the academic year 2026-27 the tuition fee per credit hour applicable to all "
-        "batches is as follows: BBA / BS Rs. 12,000",
-        _cite("FAST_Fees_2026.pdf", 1),
-    ),
-)
-_FAST_ELIGIBILITY = (
-    Excerpt(
-        "Eligibility (BS computing)",
-        "SSC (Matric) or an equivalent examination 60% minimum marks 2 HSSC (FSc) or an "
-        "equivalent examination 50% minimum marks 3 Courses studied at HSSC or equivalent "
-        "level Mathematics",
-        _cite("FAST_Prospectus_2026.pdf", 2),
-    ),
-    Excerpt(
-        "Admission test options",
-        "Applicants must select only one out of the three admission test options FAST-NUCES "
-        "SAT NTS NAT-IE, NAT-ICS",
-        _cite("FAST_Prospectus_2026.pdf", 2),
-    ),
-)
-_COMSATS_ELIGIBILITY = (
-    Excerpt(
-        "Entry requirements",
-        "At least 50% marks in Intermediae (HSSC) examination with Mathematics or equivalent "
-        "qualification, with Mathematics, certified by IBCC",
-        _cite("COMSATS_Prospectus_2026.pdf", 26),
-    ),
-    Excerpt("Entry test", "Valid NTS test score as per CUI policy",
-            _cite("COMSATS_Prospectus_2026.pdf", 26)),
-)
-_AU_TABLE_HEADER = (
-    "Fee Structure Fall 2026 Faculty-Wise Programs Tuition Fee Per Cr.Hr. (Rs.) "
-    "1st Semester Credit Hours Tuition Fee 1st Semester (Rs.)"
-)
-_AU_CAMPUS = Excerpt("Campus (fee page footer)", "Air University Karachi Campus, Pakistan.",
-                     _cite("AU_Fees_2026.pdf", 2))
+def _campus_basis(fact: Fact) -> Optional[Excerpt]:
+    return next((e for e in fact.evidence if e.label.startswith("Campus basis")), None)
 
 
-def _au_fees(row: str, per_credit_hour: int, first_semester: int) -> tuple[FeeEvidence, ...]:
-    excerpt = Excerpt("Fee (Fall 2026, Karachi campus fee page)",
-                      _AU_TABLE_HEADER + GAP + row, _cite("AU_Fees_2026.pdf", 1))
-    return (
-        FeeEvidence(per_credit_hour, "per credit hour", "tuition, Fall 2026", excerpt),
-        FeeEvidence(first_semester, "first semester", "tuition for the 1st semester, Fall 2026",
-                    excerpt),
+def _fees(fact: Fact) -> tuple[FeeEvidence, ...]:
+    """PKR tuition amounts of one fee fact, each with the excerpt that states it."""
+    found = []
+    for amount in fact.values["amounts"]:
+        excerpt = next(e for e in fact.evidence if f"{amount['amount']:,}" in e.text)
+        details = [fact.category, fact.period, fact.campus and f"{fact.campus} campus"]
+        found.append(FeeEvidence(
+            amount["amount"], amount["unit"], "tuition, " + ", ".join(d for d in details if d),
+            excerpt, fact.campus, _campus_basis(fact)))
+    return tuple(found)
+
+
+def _merits(university: str, name: str) -> list[tuple[Fact, ClosingMeritEvidence]]:
+    found = []
+    for fact in find_facts("closing_merit", university):
+        if name in fact.programmes:
+            shift = f" ({fact.values['shift']})" if fact.values.get("shift") else ""
+            kind = "final closing merit" if fact.values["list"] == "final" else "first merit list"
+            found.append((fact, ClosingMeritEvidence(
+                fact.values["percent"], fact.evidence[0], fact.campus,
+                f"{fact.period} {kind}{shift}", closing_figure(fact),
+                NOT_COMPARABLE[fact.values["list"]], _campus_basis(fact))))
+    return found
+
+
+def _entry(programme: Fact) -> CatalogEntry:
+    """One catalogue entry: a programme fact joined with the facts that apply to it."""
+    name = programme.programmes[0]
+    places = programme.values["places"]
+    cities = tuple(p["city"] for p in places if p["city"])
+    labels = tuple(p["campus"] for p in places)
+    group = programme.group
+    fees: list[FeeEvidence] = []
+    for fact in find_facts("fee", programme.university):
+        if fact.values.get("currency", "PKR") != "PKR" or not fact.covers_group(group):
+            continue
+        if fact.programmes and name not in fact.programmes:
+            continue
+        if fact.campus and fact.campus not in cities:
+            continue
+        fees += _fees(fact)
+    merits = _merits(programme.university, name)
+    here = [(f, m) for f, m in merits if f.campus in cities]
+    comparable = next((m for f, m in here if f.values["list"] == "final" and f.values.get("test")), None)
+    listed = tuple(m for _f, m in here if m is not comparable)
+    eligibility = [e for fact in find_facts("eligibility", programme.university)
+                   if fact.group == group for e in fact.evidence]
+    note = _CAMPUS_NOTES.get(programme.campus_status)
+    return CatalogEntry(
+        university=normalize_university(programme.university),
+        program_name=name,
+        campus=labels[0] if labels else CAMPUS_NOT_STATED,
+        fields=tuple(dict.fromkeys([*mentioned_fields(name), group])),
+        programme=programme.evidence[0],
+        campus_evidence=programme.evidence[-1] if cities else None,
+        fees=tuple(fees),
+        eligibility=tuple(eligibility),
+        closing_merit=comparable,
+        notes=(note,) if note else (),
+        campuses=cities,
+        campus_labels=labels if cities else (),
+        group=group,
+        listed_merits=listed,
     )
 
 
-_AU_NOTE = (
-    "The Air University fee page is the Karachi Campus page; its fees are not "
-    "evidence for other campuses."
-)
-
-
-# --- Catalog -------------------------------------------------------------------
-
-CATALOG: tuple[CatalogEntry, ...] = (
-    CatalogEntry(
-        university="NUST",
-        program_name="BS Computer Science",
-        campus="School of Electrical Engineering & Computer Science (SEECS), Islamabad",
-        fields=("computer science", "computing", "cs"),
-        programme=Excerpt(
-            "Programme and school",
-            "School of Electrical Engineering & Computer Science (SEECS), Islamabad"
-            + GAP + "BS Computer Science, BS Data Science",
-            _cite("NUST_Prospectus_2025.pdf", 2),
-        ),
-        fees=(_NUST_FEE,),
-        notes=(_NUST_NOTE,),
-    ),
-    CatalogEntry(
-        university="NUST",
-        program_name="BS Data Science",
-        campus="School of Electrical Engineering & Computer Science (SEECS), Islamabad",
-        fields=("data science", "computing"),
-        programme=Excerpt(
-            "Programme and school",
-            "School of Electrical Engineering & Computer Science (SEECS), Islamabad"
-            + GAP + "BS Computer Science, BS Data Science",
-            _cite("NUST_Prospectus_2025.pdf", 2),
-        ),
-        fees=(_NUST_FEE,),
-        notes=(_NUST_NOTE,),
-    ),
-    *(
-        CatalogEntry(
-            university="FAST-NUCES",
-            program_name=f"Bachelor of Science ({name})",
-            campus=CAMPUS_NOT_STATED,
-            fields=fields,
-            programme=Excerpt("Programme", f"Bachelor of Science ({name})",
-                              _cite("FAST_Prospectus_2026.pdf", 2)),
-            fees=(_FAST_FEE,),
-            eligibility=_FAST_ELIGIBILITY,
-            notes=(
-                "The FAST prospectus says computing programmes run in five cities but "
-                "does not list the campus for each programme.",
-                "The FAST document accepts the FAST-NUCES test, SAT or NTS NAT-IE/NAT-ICS; "
-                "the project merit formula for FAST-NUCES supports only the NU test.",
-            ),
-        )
-        for name, fields in (
-            ("Computer Science", ("computer science", "computing", "cs")),
-            ("Software Engineering", ("software engineering", "computing", "se")),
-            ("Artificial Intelligence", ("artificial intelligence", "computing", "ai")),
-            ("Data Science", ("data science", "computing")),
-        )
-    ),
-    CatalogEntry(
-        university="COMSATS",
-        program_name="Bachelor of Science in Computer Science: BS (CS)",
-        campus="Islamabad",
-        fields=("computer science", "computing", "cs"),
-        programme=Excerpt("Programme", "Bachelor of Science in Computer Science: BS (CS)",
-                          _cite("COMSATS_Prospectus_2026.pdf", 26)),
-        campus_evidence=Excerpt(
-            "Offering campuses",
-            "Offering Campus(es): Islamabad, Abbottabad, Wah, Lahore, Attock, Sahiwal & Vehari",
-            _cite("COMSATS_Prospectus_2026.pdf", 26),
-        ),
-        eligibility=_COMSATS_ELIGIBILITY,
-        notes=(
-            "The offering-campus cell printed under BS (CS) lists all the campuses quoted "
-            "above; the campus shown is one of them.",
-            "The COMSATS fee schedule lists amounts without readable programme names, "
-            "so no fee is matched to this programme.",
-        ),
-        campuses=("Islamabad", "Abbottabad", "Wah", "Lahore", "Attock", "Sahiwal", "Vehari"),
-    ),
-    *(
-        CatalogEntry(
-            university="Air University (AU)",
-            program_name=name,
-            campus="Karachi",
-            fields=fields,
-            programme=Excerpt("Programme (Karachi campus fee page)", row,
-                              _cite("AU_Fees_2026.pdf", 1)),
-            campus_evidence=_AU_CAMPUS,
-            fees=_au_fees(row, per_hour, first),
-            notes=(_AU_NOTE,),
-        )
-        for name, fields, row, per_hour, first in (
-            ("BS Computer Science", ("computer science", "computing", "cs"),
-             "BS Computer Science 9,150 16 146,400", 9_150, 146_400),
-            ("BS Data Science", ("data science", "computing"),
-             "BS Data Science 9,150 17 155,550", 9_150, 155_550),
-            ("BS Artificial Intelligence", ("artificial intelligence", "computing", "ai"),
-             "BS Artificial Intelligence 9,150 17 155,550", 9_150, 155_550),
-            ("BBA (Hons)", ("business administration", "business", "bba", "management"),
-             "BBA (Hons) 7,650 17 130,050", 7_650, 130_050),
-        )
-    ),
-)
-
-
-# --- Verification against the cited PDF pages ---------------------------------
-
-def normalize_text(text: str) -> str:
-    """Fold PDF extraction noise: ligatures, broken glyphs, case and whitespace."""
-    text = unicodedata.normalize("NFKC", text).replace("\ufffd", "")
-    text = text.replace("\u2019", "'").replace("\u2018", "'")
-    return re.sub(r"\s+", " ", text).strip().casefold()
-
-
-@lru_cache(maxsize=64)
-def _page_text(source: str, page: int, pdf_dir: str) -> Optional[str]:
-    path = Path(pdf_dir) / source
-    if not path.is_file():
-        return None
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(str(path))
-        if not 1 <= page <= len(reader.pages):
-            return None
-        return normalize_text(reader.pages[page - 1].extract_text() or "")
-    except Exception:  # an unreadable file is missing evidence, never an answer
-        logger.warning("Could not read %s page %s for catalog verification.", source, page)
-        return None
-
-
-def excerpt_on_page(excerpt: Excerpt, pdf_dir: Path = PDF_DIR) -> bool:
-    """True when every piece of ``excerpt`` appears, in order, on the cited page."""
-    match = CITATION_PATTERN.fullmatch(excerpt.citation)
-    if match is None:
-        return False
-    page_text = _page_text(match["source"], int(match["page"]), str(pdf_dir))
-    if not page_text:
-        return False
-    position = 0
-    for index, piece in enumerate(normalize_text(excerpt.text).split(normalize_text(GAP))):
-        piece = piece.strip()
-        found = page_text.find(piece, position)
-        if found < 0 or (index and found - position > MAX_GAP):
-            return False
-        position = found + len(piece)
-    return True
+@lru_cache(maxsize=1)
+def build_catalog() -> tuple[CatalogEntry, ...]:
+    return tuple(_entry(fact) for fact in find_facts("programme"))
 
 
 def entry_problems(entry: CatalogEntry, pdf_dir: Path = PDF_DIR) -> list[str]:
@@ -345,6 +203,9 @@ def entry_problems(entry: CatalogEntry, pdf_dir: Path = PDF_DIR) -> list[str]:
         value = entry.closing_merit.value
         if not 0 <= value <= 100 or f"{value:g}" not in entry.closing_merit.excerpt.text:
             problems.append("closing merit is not written in its excerpt")
+    for merit in entry.listed_merits:
+        if f"{merit.value:g}" not in merit.excerpt.text:
+            problems.append("listed closing merit is not written in its excerpt")
     return problems
 
 
@@ -363,7 +224,7 @@ def _verified(entries: tuple[CatalogEntry, ...], pdf_dir: str) -> tuple[CatalogE
 
 def verified_catalog() -> tuple[CatalogEntry, ...]:
     """The catalog entries whose evidence was found on the cited pages."""
-    return _verified(CATALOG, str(PDF_DIR))
+    return _verified(build_catalog(), str(PDF_DIR))
 
 
 # --- Candidate builder -----------------------------------------------------------
@@ -379,6 +240,9 @@ def _field_matches(entry: CatalogEntry, preferred: Sequence[str]) -> bool:
 
 def campus_city(entry: CatalogEntry) -> Optional[str]:
     """City of the verified campus ("SEECS, Islamabad" -> "Islamabad"), None when not stated."""
+    if entry.campuses:
+        labels = entry.campus_labels or entry.campuses
+        return entry.campuses[labels.index(entry.campus)] if entry.campus in labels else None
     if entry.campus == CAMPUS_NOT_STATED:
         return None
     return entry.campus.rsplit(",", 1)[-1].strip()
@@ -390,22 +254,48 @@ def entry_cities(entry: CatalogEntry) -> tuple[str, ...]:
     return entry.campuses or ((city,) if city else ())
 
 
+def _same_city(campus: str, named: set[str]) -> bool:
+    """"Faisalabad" matches the campus printed as "Chiniot-Faisalabad"."""
+    return campus.casefold() in named or any(p in named for p in campus.casefold().split("-"))
+
+
 def _placed(entry: CatalogEntry, cities: Sequence[str], keep: bool = True) -> Optional[CatalogEntry]:
-    """The entry shown at its first campus inside ``cities`` (outside them if not ``keep``)."""
+    """The entry shown at its first campus inside ``cities`` (outside them if not ``keep``).
+
+    Fees and closing merits published for another campus do not move with it.
+    """
     named = {c.strip().casefold() for c in cities}
-    for city in entry_cities(entry):
-        if (city.casefold() in named) is keep:
-            return replace(entry, campus=city) if entry.campuses else entry
+    for index, city in enumerate(entry_cities(entry)):
+        if _same_city(city, named) is keep:
+            if not entry.campuses:
+                return entry
+            merit = entry.closing_merit
+            return replace(
+                entry,
+                campus=entry.campus_labels[index] if entry.campus_labels else city,
+                fees=tuple(f for f in entry.fees if f.campus in (None, city)),
+                closing_merit=merit if merit and merit.campus in (None, city) else None,
+                listed_merits=tuple(m for m in entry.listed_merits if m.campus in (None, city)),
+            )
     return None
 
 
-def catalog_coverage(entries: Sequence[CatalogEntry]) -> str:
-    """What the catalog holds per university and campus, for "no match" answers."""
+def coverage_counts(entries: Sequence[CatalogEntry]) -> dict[tuple[str, str], int]:
+    """Programmes per (university, city); one programme counts once in every city."""
     counts: dict[tuple[str, str], int] = {}
     for entry in entries:
-        key = (entry.university, "/".join(entry_cities(entry)) or "campus not stated in the source")
-        counts[key] = counts.get(key, 0) + 1
-    return "; ".join(f"{university}, {city}: {count}" for (university, city), count in counts.items())
+        for city in entry_cities(entry) or ("campus not stated",):
+            counts[(entry.university, city)] = counts.get((entry.university, city), 0) + 1
+    return counts
+
+
+def catalog_cities(entries: Sequence[CatalogEntry]) -> list[str]:
+    """Campus cities in the catalogue, the most covered first."""
+    totals: dict[str, int] = {}
+    for (_university, city), count in coverage_counts(entries).items():
+        if city != "campus not stated":
+            totals[city] = totals.get(city, 0) + count
+    return sorted(totals, key=lambda c: (-totals[c], c))
 
 
 def select_entries(
@@ -425,15 +315,13 @@ def select_entries(
     if request.unrecognized:
         named = ", ".join(f'"{term}"' for term in request.unrecognized)
         return [], [
-            f"I could not match {named} to a campus city or programme field in the verified "
-            "catalog, so I am not listing programmes from elsewhere. If it is a city, no "
-            "collected document confirms a campus there. The catalog currently holds: "
-            f"{catalog_coverage(entries)}. This is a limit of the collected documents. "
-            "Please name one of these cities, or a programme field."
+            f"I could not match {named} to a campus city or programme field, so I have not "
+            f"listed anything. Campus cities I have: {', '.join(catalog_cities(entries))}. "
+            "Please name one of these, or a programme field."
         ]
     notes = [
-        f'"{term}" was not applied: it matches no campus city or programme field in the '
-        "verified catalog." for term in request.unmatched
+        f'"{term}" was not applied: it matches no campus city or programme field I have.'
+        for term in request.unmatched
     ]
     wanted = {normalize_university(u) for u in request.universities}
     unwanted = {normalize_university(u) for u in request.excluded_universities}
@@ -446,11 +334,11 @@ def select_entries(
         unknown = [e for e in chosen if not entry_cities(e)]
         chosen = [e for e in chosen if entry_cities(e)]
         if unknown:
-            names = ", ".join(dict.fromkeys(e.university for e in unknown))
+            names = " and ".join(dict.fromkeys(e.university.replace(" (AU)", "") for e in unknown))
             count = len(unknown)
             notes.append(
                 f"{count} matching {names} {'programme is' if count == 1 else 'programmes are'} "
-                "left out because the cited source does not state the campus."
+                "left out because the source does not state the campus."
             )
     if request.excluded_cities:
         chosen = [placed for e in chosen
@@ -463,22 +351,29 @@ def select_entries(
         chosen = [_placed(e, [c for c in profile.preferred_cities
                               if c not in request.excluded_cities]) or e for e in chosen]
     if not chosen:
-        filters = [
-            f"{label} {', '.join(values)}" for label, values in (
-                ("university", request.universities),
-                ("field", request.fields),
-                ("campus", request.cities),
-                ("not in", request.excluded_cities),
-            ) if values
-        ]
-        if not request.fields and profile.preferred_fields:
-            filters.insert(0, f"your preferred field ({', '.join(profile.preferred_fields)})")
-        notes.insert(0, (
-            f"No programme in the verified catalog matches {'; '.join(filters)}. "
-            f"The catalog currently holds: {catalog_coverage(entries)}. This is a limit of the "
-            "collected documents; it does not show that the university has no such programme."
-        ) if filters else "The verified catalog has no programme for this request.")
+        notes.insert(0, _no_match(entries, profile, request))
     return chosen, notes
+
+
+def _no_match(
+    entries: Sequence[CatalogEntry], profile: StudentProfile, request: ProgrammeRequest
+) -> str:
+    """A short explanation and the nearest real alternative; never the whole catalogue."""
+    fields = request.fields or tuple(profile.preferred_fields)
+    what = " ".join(part for part in (
+        ", ".join(request.universities), ", ".join(fields), "programmes") if part)
+    where = f" in {' or '.join(request.cities)}" if request.cities else (
+        f" outside {' or '.join(request.excluded_cities)}" if request.excluded_cities else "")
+    text = f"I found no verified match for {what}{where} in the official documents I have."
+    wanted = {normalize_university(u) for u in request.universities}
+    related = [e for e in entries if (not fields or _field_matches(e, fields))
+               and (not wanted or e.university in wanted)]
+    cities = catalog_cities(related)
+    if fields and cities:
+        text += f" I do have {', '.join(fields)} at: {', '.join(cities[:6])}."
+    elif cities and request.cities:
+        text += f" I have programmes there in: {', '.join(cities[:6])}."
+    return text + " This does not prove that the university has no such programme."
 
 
 def to_candidate(entry: CatalogEntry) -> ProgramRecommendation:

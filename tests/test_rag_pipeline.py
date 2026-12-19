@@ -25,6 +25,7 @@ from pypdf import PdfReader
 import src.ingest as ingest
 import src.retriever as retriever
 from src.agent import FALLBACK, _retrieval_query, run_counselor_turn
+from src.sources import read_snapshot, sources
 import tests.eval_suite as eval_suite
 
 RAW = Path(__file__).resolve().parent.parent / "data" / "raw_pdfs"
@@ -176,6 +177,9 @@ def test_failed_ingestion_keeps_the_previous_index(small_corpus, monkeypatch):
 # --- Real index ------------------------------------------------------------------
 
 def _page_text(name: str, page: int) -> str:
+    if name.endswith(".txt"):  # a web snapshot: one page, searched with its title
+        assert page == 1
+        return f"{sources()[name].title}\n{read_snapshot(RAW / name)}"
     return PdfReader(str(RAW / name)).pages[page - 1].extract_text() or ""
 
 
@@ -200,6 +204,7 @@ def _assert_passages_are_on_cited_pages(reply: str) -> None:
                 assert _squash(piece) in page_text, (name, page, piece)
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 @pytest.mark.parametrize("question, prefix", [
     ("What are the eligibility criteria for the NUST Entry Test (NET)?", "NUST_"),
@@ -222,7 +227,6 @@ def test_factual_questions_return_verified_citations(question, prefix):
     "What is the NUST Gilgit underwater robotics fee?",
     "Give me a recipe for chicken biryani.",
     "What does COMSATS say about the NUST Entry Test (NET) validity?",
-    "Does FAST-NUCES offer an MBBS programme?",
 ])
 def test_unsupported_questions_return_the_exact_fallback(question):
     response = run_counselor_turn(question, f"rag-{uuid4().hex}")
@@ -255,6 +259,7 @@ def test_university_filter_keeps_results_inside_that_university():
     assert all(c.startswith("[COMSATS_") for c in result.citations)
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 def test_fast_fee_question_quotes_the_per_credit_hour_fee():
     response = run_counselor_turn("What is the FAST-NUCES tuition fee per credit hour?",
@@ -264,6 +269,7 @@ def test_fast_fee_question_quotes_the_per_credit_hour_fee():
     _assert_passages_are_on_cited_pages(response.reply_markdown)
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 def test_nust_net_eligibility_quotes_the_printed_eligibility_section():
     # The extracted text puts the 60% rule after the ACT/SAT paragraph, and an earlier

@@ -1,0 +1,25 @@
+Official website menu, copied by hand: Air University campus websites
+URL: https://www.au.edu.pk/
+Retrieved: 2026-12-19
+--- page text ---
+Air University campuses and the website each menu entry opens
+Campus | Website
+Islamabad Main Campus | https://www.au.edu.pk
+H-11 Campus | https://www.au.edu.pk
+Kamra Campus | https://aack.au.edu.pk/
+Multan Campus | https://aumc.edu.pk/
+Kharian Campus | https://kc.au.edu.pk/
+Karachi Campus | https://khi.au.edu.pk/
+Bahu Campus | https://sk.au.edu.pk/
+Campus headings on the home page: AU Main Islamabad Campus, AU H-11 Islamabad Campus, AU Kamra Campus, AU Multan Campus, AU Kharian Campus
+Admissions menu of www.au.edu.pk
+Entry | Address
+Fee Structure | https://webdata.au.edu.pk/Pages/Admission/fees_financial.aspx
+Academic Program Departmental Representatives | https://webdata.au.edu.pk/AU_Documents/Islamabad_Campus_Representatives_09062026.pdf
+Fee pages in the menus of the other campus websites
+Campus website | Fee page
+Kamra Campus | https://aack.au.edu.pk/Pages/Admission/doc/Fee%20Fall-2026%20Intake.pdf
+Multan Campus | https://aumc.edu.pk/fee
+Kharian Campus | https://kc.au.edu.pk/Pages/Admission/fees_financial.aspx
+Karachi Campus | https://khi.au.edu.pk/Pages/Admission/fees_financial.aspx
+Bahu Campus | https://sk.au.edu.pk/Pages/Admission/fees_financial.aspx

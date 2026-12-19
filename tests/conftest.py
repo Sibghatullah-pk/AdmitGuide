@@ -9,6 +9,8 @@ network connection other than loopback raises. The separate live smoke test
 import os
 import socket
 
+import pytest
+
 LIVE = os.getenv("ADMITGUIDE_LIVE_LLM") == "1"
 
 # Tests never download models. If the embedding model is not cached, retrieval
@@ -44,3 +46,11 @@ if not LIVE:
 
     socket.socket.connect = _guarded_connect
     socket.socket.connect_ex = _guarded_connect_ex
+
+
+@pytest.fixture
+def documents_only(monkeypatch):
+    """Skip the verified-facts step, to test the document search and quote path itself."""
+    import src.agent as agent
+
+    monkeypatch.setattr(agent, "answer_from_facts", lambda *_args, **_kwargs: None)

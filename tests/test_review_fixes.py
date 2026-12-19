@@ -270,6 +270,7 @@ def _evidence(citation: str, text: str = "Applicants must take the NET.") -> Ret
     )
 
 
+@pytest.mark.usefixtures("documents_only")
 @pytest.mark.parametrize("citation", [
     "[NUST_Prospectus_2025.pdf, Page 3]",
     "[NUST_Prospectus_2025.txt, Page 3]",
@@ -282,6 +283,7 @@ def test_verified_pdf_and_txt_evidence_is_answered_with_its_citation(retrieval, 
     assert response.citations == [citation]
 
 
+@pytest.mark.usefixtures("documents_only")
 @pytest.mark.parametrize("citation", [
     "[Fake.pdf, Page xyz]",
     "[NUST_Prospectus_2025.pdf, Page 0]",
@@ -295,6 +297,7 @@ def test_malformed_citations_are_rejected(retrieval, citation):
     assert response.citations == []
 
 
+@pytest.mark.usefixtures("documents_only")
 def test_citation_without_its_passage_is_not_evidence(retrieval):
     retrieval(RetrievalResult(
         found=True,
@@ -328,6 +331,7 @@ class _FakeLLM:
         return AIMessage(content=self.reply)
 
 
+@pytest.mark.usefixtures("documents_only")
 @pytest.mark.parametrize("reply", [
     "NUST tuition is PKR 1. [NUST_Fees_2026.pdf, Page 2]",
     "NUST tuition is PKR 1.",
@@ -348,12 +352,12 @@ def test_llm_clarifying_question_is_allowed(monkeypatch):
     assert response.reply_markdown == question
 
 
-def test_deterministic_merit_reply_is_unchanged_by_citation_rules():
+def test_deterministic_merit_reply_cites_only_its_published_formula():
     (response,) = _turns(
         "My Matric is 990/1100, FSc 990/1100, NET 150/200. Calculate my NUST aggregate."
     )
     assert "NUST aggregate: 78.75%" in response.reply_markdown
-    assert response.citations == []
+    assert response.citations == ["[NUST_Web_Merit.txt, Page 1]"]
 
 
 # --- 6. Exact fallback and failed tools ---------------------------------------

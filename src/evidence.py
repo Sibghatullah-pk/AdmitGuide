@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from src.catalog import GAP, CatalogEntry, verified_catalog
+from src.facts import find_facts
 from src.request_filters import (
     CITY_RE,
     UNIVERSITY_PATTERNS,
@@ -332,11 +333,11 @@ def _catalog_matches(question: str, fields: Sequence[str]) -> list[CatalogEntry]
 
 def source_campus(source: str) -> Optional[tuple[str, str]]:
     """(campus, note) when a fee document is verified to belong to one campus only."""
-    for entry in verified_catalog():
-        if entry.campus_evidence and any(
-            f"[{source}," in fee.excerpt.citation for fee in entry.fees
-        ) and f"[{source}," in entry.campus_evidence.citation:
-            return entry.campus, (entry.notes[0] if entry.notes else "")
+    for fact in find_facts("fee"):
+        if fact.campus and any(c.startswith(f"[{source},") for c in fact.citations):
+            page = ("fee page of the Islamabad campuses" if fact.campus_status == "site context"
+                    else f"{fact.campus} Campus page")
+            return fact.campus, f"These amounts are from the {page}."
     return None
 
 
@@ -540,8 +541,11 @@ def _is_programme_heading(line: str) -> bool:
             and not _STATEMENT_RE.search(line) and not re.search(r"\d|%|\.$", line))
 
 
+_QUALIFICATION_RE = re.compile(r"(?i)\b(?:hssc|ssc|intermediate|f\.?sc|matric|marks)\b|\d\s*%")
+
+
 def _programme_section(body: str, citation: str, fields: Sequence[str]) -> list[Quote]:
-    """Conditions under the heading of the programme named in the question."""
+    """Admission conditions under the heading of the programme named in the question."""
     lines = [re.sub(r"\s{2,}", " ", ln).strip() for ln in body.splitlines()]
     lines = [ln for ln in lines if ln]
     for start, line in enumerate(lines):
@@ -553,7 +557,8 @@ def _programme_section(body: str, citation: str, fields: Sequence[str]) -> list[
                 break
             content.append(following)
         units = _with_alternatives(_joined_lines(content))
-        if any(_CONDITION_RE.search(unit) for unit in units):
+        # "Required" also occurs in career text, so a qualification must be named as well.
+        if any(_CONDITION_RE.search(unit) and _QUALIFICATION_RE.search(unit) for unit in units):
             return [Quote(unit, citation, line) for unit in units[:MAX_SECTION_ITEMS]]
     return []
 
@@ -612,6 +617,9 @@ def _eligibility_section(
     text = " ".join(units)
     if not units or not _CONDITION_RE.search(text) or not all(p.search(text) for p in subject):
         return []
+    if ".txt, " in citation:
+        # A web snapshot has table cells and page furniture between its rules.
+        units = [unit for unit in units if _CONDITION_RE.search(unit)]
     return [Quote(unit, citation, heading) for unit in units[:MAX_SECTION_ITEMS]]
 
 
@@ -688,6 +696,9 @@ def _factual_quotes(question: str, passages: list[tuple[str, str]]) -> list[Quot
     words = _content_words(question)
     if not subject and not words:
         return []
+    counted = re.search(r"(?i)\bhow\s+many\s+(\w+)", question)
+    if counted:  # only a sentence that counts the thing asked about is an answer
+        subject = [*subject, re.compile(rf"(?i)\d.*\b{re.escape(_stem(counted[1].lower()))}")]
     scored: list[tuple[int, Quote]] = []
     for citation, body in passages:
         for unit in passage_sentences(body):
@@ -750,7 +761,7 @@ def direct_answer(question: str, passages: str) -> Optional[DirectAnswer]:
             lines.append(f'{"" if not lines else chr(10)}From the section "{quote.section}":\n')
         section = quote.section
         lines.append(f'- "{quote.text}" {quote.citation}')
-    parts = ["Exact wording from the prospectus (no paraphrase for fees, eligibility and merit):",
+    parts = ["The official documents say:",
              "\n".join(lines)]
     parts += [f"Note: {note}" for note in dict.fromkeys(notes)]
     if missing:

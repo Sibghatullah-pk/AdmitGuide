@@ -100,6 +100,8 @@ def test_providers_are_built_in_the_configured_order(monkeypatch):
 
 # --- Per-turn model status ---------------------------------------------------------
 
+
+@pytest.mark.usefixtures("documents_only")
 def test_offline_turn_reports_a_local_answer(monkeypatch):
     monkeypatch.setattr(agent, "_real_search_prospectus",
                         lambda query, university=None, coverage_query=None: EVIDENCE)
@@ -112,6 +114,7 @@ def test_offline_turn_reports_a_local_answer(monkeypatch):
     assert response.citations == [RULES]
 
 
+@pytest.mark.usefixtures("documents_only")
 def test_turn_reports_the_model_that_answered(monkeypatch):
     monkeypatch.setattr(agent, "_real_search_prospectus",
                         lambda query, university=None, coverage_query=None: EVIDENCE)
@@ -123,6 +126,7 @@ def test_turn_reports_the_model_that_answered(monkeypatch):
     assert details.model_events == ("summary: Configured ok",)
 
 
+@pytest.mark.usefixtures("documents_only")
 def test_turn_reports_a_local_fallback_after_a_provider_error(monkeypatch):
     monkeypatch.setattr(agent, "_real_search_prospectus",
                         lambda query, university=None, coverage_query=None: EVIDENCE)
@@ -138,27 +142,32 @@ def test_turn_reports_a_local_fallback_after_a_provider_error(monkeypatch):
 
 # --- Programme cards ---------------------------------------------------------------
 
-def test_real_programme_cards_are_unassessed_with_units_tests_and_citations():
+def test_real_programme_cards_show_units_tests_eligibility_and_citations():
     response, details = _turn("Recommend programmes for me.", NET_PROFILE)
     cards = details.programme_cards
-    assert cards and response.recommendations == []
+    assert cards and response.recommendations == []  # no closing merit for a NET score
     for card in cards:
         assert card.assessment == UNASSESSED
-        assert card.historical_closing_merit is None
-        assert "No historical closing merit is published" in card.assessment_reason
         assert card.citations
         assert all(eval_suite.citation_matches_source_document(c) for c in card.citations)
         assert not card.synthetic
     nust = next(c for c in cards if c.university == "NUST")
     assert nust.aggregate == f"{calculate_merit('NUST', NET_PROFILE):.2f}%"
-    assert nust.test_compatible is True
+    assert nust.test_compatible is True and nust.historical_closing_merit is None
+    assert "publish no final closing merit" in nust.assessment_reason
     assert nust.fees[0].startswith("PKR 216,750 per semester")
     assert nust.budget_status.startswith("Unknown: the fee is stated per semester")
+    assert nust.eligibility.startswith("At least 60% in both Matric and FSc.")
     fast = next(c for c in cards if c.university == "FAST-NUCES")
     assert fast.aggregate == "Not calculated" and fast.test_compatible is False
     assert "Needs a NU test score; your saved test is NET" in fast.test_compatibility
-    comsats = next(c for c in cards if c.university == "COMSATS")
-    assert comsats.fees == ("Not found in the documents for this programme.",)
+    # A published figure is shown, but a NET score is not compared with it.
+    comsats = next(c for c in cards if c.university == "COMSATS" and c.campus == "Islamabad")
+    assert comsats.historical_closing_merit.startswith("88.26 (Spring 2025 final closing merit)")
+    air = next(c for c in cards if c.university == "Air University (AU)" and "Islamabad" in c.campus)
+    assert "79.65% (Fall 2026 first merit list)" in air.historical_closing_merit
+    assert "Islamabad campus" in air.fees[0]
+    assert any("Campus basis (inferred)" == line.label for line in air.evidence)
 
 
 def test_cards_only_on_recommendation_turns():
@@ -190,18 +199,15 @@ def test_schema_recommendation_cards_state_when_no_budget_is_saved():
     assert demo_card.budget_status.startswith("Within your budget of PKR 500,000")
 
 
-def test_option_list_text_is_split_from_the_lead_paragraphs():
-    from src.app import _split_option_text
-    reply = ("Programme options from the university documents (verified catalog):\n\n"
-             "Your aggregates:\n- NUST: 78.75% (project merit formula)\n\n"
-             "Unassessed options. No closing merit.\n1. NUST, BS CS (Islamabad)\n   - Fee\n\n"
-             "To calculate the missing aggregates, please share your NU score.\n\n"
-             "This is non-binding advisory guidance and does not guarantee admission.")
-    lead, listed = _split_option_text(reply)
-    assert listed == "Unassessed options. No closing merit.\n1. NUST, BS CS (Islamabad)\n   - Fee"
-    assert "Your aggregates:" in lead and "please share your NU score" in lead
-    assert lead.endswith("does not guarantee admission.")
-    assert _split_option_text("A plain answer.") == ("A plain answer.", "")
+def test_reply_is_shown_with_short_source_links_and_without_a_second_disclaimer():
+    from src.app import _display_reply
+    shown = _display_reply(
+        "The fee is PKR 216,750.\n\nSource: [NUST_Fees_2026.pdf, Page 1]\n\n"
+        "This is non-binding advisory guidance and does not guarantee admission.")
+    assert shown == (
+        "The fee is PKR 216,750.\n\nSource: [NUST fee page](https://nust.edu.pk/admissions/"
+        "fee-structure/undergraduate-financial-matters/)")
+    assert _display_reply("A plain answer.") == "A plain answer."
 
 
 def test_private_use_icon_glyphs_are_not_shown_in_evidence():
@@ -223,27 +229,32 @@ def test_synthetic_data_never_reaches_real_counselling():
 # --- One UI integration check --------------------------------------------------------
 
 @needs_index
-def test_ui_fee_question_profile_sync_cards_and_demo():
+@pytest.mark.parametrize("debug", [False, True])
+def test_ui_answer_evidence_profile_sync_cards_and_demo(monkeypatch, debug):
+    monkeypatch.setenv("ADMITGUIDE_DEBUG", "1" if debug else "")
     at = AppTest.from_file(APP_PATH, default_timeout=180)
     at.run()
     assert not at.exception
     header = " ".join(md.value for md in at.markdown)
-    assert "LangSmith tracing off (opt-in)" in header
-    assert "Verified programme catalog: 11 entries" in header
+    assert ("LangSmith tracing off (opt-in)" in header) is debug
+    assert ("Verified programme catalog:" in header) is debug
     assert [tab.label for tab in at.tabs] == [
         "Counsellor", "Programme options", "Ranking demo (synthetic data)"]
 
-    # An example question: the FAST fee is quoted with its unit and evidence is expandable.
+    # An example question: a direct sentence, a linked source and collapsed evidence.
     at.button(key="example_0").click().run()
     assert not at.exception
+    answer = at.chat_message[1].markdown[0].value
+    assert answer.startswith("The NUST BS Computer Science tuition fee for national students is "
+                             "PKR 216,750 per semester for 2026-27. Additional charges apply")
+    assert "[NUST fee page](https://nust.edu.pk/" in answer
     chat = "\n".join(md.value for message in at.chat_message for md in message.markdown)
-    assert "BBA / BS Rs. 12,000" in chat
-    assert "per credit hour" in chat and "2026-27" in chat
-    assert "Final answer: exact document quotes (no LLM wording)" in chat
-    assert "No LLM call this turn" in chat
-    assert any(e.label.startswith("Source evidence (") for e in at.expander)
+    assert ("Final answer: verified official facts (deterministic)" in chat) is debug
+    assert ("No LLM call this turn" in chat) is debug
+    evidence = [e for e in at.chat_message[1].expander if e.label == "Evidence"]
+    assert evidence and not evidence[0].proto.expanded
 
-    # Marks typed in the chat reach the sidebar; options appear as structured cards.
+    # Marks typed in the chat reach the sidebar; options appear as structured cards on request.
     at.chat_input[0].set_value(
         "My Matric is 990/1100, FSc 990/1100, NET 150/200. "
         "Recommend computer science programmes for me.").run()
@@ -251,15 +262,16 @@ def test_ui_fee_question_profile_sync_cards_and_demo():
     assert at.sidebar.number_input(key="matric_obtained").value == 990
     assert {m.label: m.value for m in at.sidebar.metric}["NUST"] == "78.75%"
     chat = "\n".join(md.value for message in at.chat_message for md in message.markdown)
-    assert ">Unassessed<" in chat
-    assert "PKR 216,750 per semester" in chat
-    assert "Different entry test needed" in chat
+    assert "PKR 216,750 tuition per semester" in chat and "Your aggregates: NUST 78.75%" in chat
+    assert ">Not compared<" not in chat  # cards are closed until the student opens them
+    at.toggle(key="cards_turn_3").set_value(True).run()
+    assert not at.exception
+    chat = "\n".join(md.value for message in at.chat_message for md in message.markdown)
+    assert ">Not compared<" in chat and "Different entry test needed" in chat
     assert "SYNTHETIC" not in chat
-    # The text list repeats the cards, so it is collapsed; the aggregates stay in the answer.
-    assert any(e.label.startswith("Text version of the options") for e in at.expander)
-    assert any(md.value.startswith("Programme options from the university documents")
-               and "Your aggregates:" in md.value
-               for message in at.chat_message for md in message.markdown)
+    # One disclaimer for the page, not one per answer.
+    assert "non-binding" not in chat
+    assert sum("non-binding" in c.value for c in at.main.caption) == 1
 
     # The ranking demo is separate and labelled as synthetic.
     page = " ".join(md.value for md in at.markdown)

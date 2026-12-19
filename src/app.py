@@ -1,8 +1,14 @@
-"""Streamlit interface for the AdmitGuide counselor (phase I5 layout)."""
+"""Streamlit interface for the AdmitGuide counselor (phases I5 and I8).
+
+Answers show short source links; complete quotations sit in a collapsed Evidence
+section. Model and routing diagnostics appear only with ADMITGUIDE_DEBUG=1.
+"""
 
 from __future__ import annotations
 
 from html import escape
+import os
+import re
 import sys
 import unicodedata
 from uuid import uuid4
@@ -31,6 +37,7 @@ from src.presentation import (  # noqa: E402
 )
 from src.safety import ADMISSION_REFUSAL, implies_admission_promise  # noqa: E402
 from src.schemas import CounselorResponse, StudentProfile  # noqa: E402
+from src.sources import describe_source, link_citations, source_link  # noqa: E402
 from src.tools import MeritValidationError, calculate_merit, calculate_percentage  # noqa: E402
 
 UNIVERSITIES = (
@@ -41,15 +48,18 @@ UNIVERSITIES = (
 )
 ENTRY_TESTS = ("NET", "NU", "NTS_NAT", "AU_CBT")
 ADVISORY_DISCLAIMER = (
-    "Admissions guidance is non-binding. Selection is not guaranteed; "
-    "confirm current requirements with the university."
+    "AdmitGuide gives non-binding guidance from official documents and does not guarantee "
+    "admission. Confirm requirements with the university before you apply."
 )
+CARDS_SHOWN = 6
 _UI_REFUSAL = f"{ADMISSION_REFUSAL} This guidance is non-binding."
 EXAMPLE_QUESTIONS = (
-    "What is the FAST-NUCES tuition fee per credit hour?",
-    "What are the eligibility criteria for the NUST Entry Test (NET)?",
-    "What is the COMSATS NTS NAT test requirement?",
-    "Recommend computer science programmes for me.",
+    "What is the NUST BS Computer Science tuition fee?",
+    "Which computing programmes does FAST offer in Islamabad?",
+    "What is the last date to apply to COMSATS?",
+    "How is merit calculated at Air University?",
+    "Can I apply to FAST with 55% in FSc?",
+    "Recommend computer science programmes in Islamabad.",
 )
 _ASSESSMENT_CLASS = {
     UNASSESSED: "ag-unassessed",
@@ -81,6 +91,11 @@ _STYLE = """
 @media (max-width: 640px) { .ag-grid {grid-template-columns: 1fr;} }
 </style>
 """
+
+
+def _debug() -> bool:
+    """ADMITGUIDE_DEBUG=1 shows model status, tracing and answer-source labels."""
+    return os.getenv("ADMITGUIDE_DEBUG", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _safe_reply(reply: str) -> str:
@@ -149,7 +164,7 @@ def _profile_sidebar() -> StudentProfile:
         selected_test = st.selectbox(
             "Entry-test type", ("Not set", *ENTRY_TESTS), key="entry_test_type",
             help="NET: NUST, NU: FAST-NUCES, NTS_NAT: COMSATS, AU_CBT: Air University "
-                 "(project merit formulas).")
+                 "(the test each merit formula uses).")
         entry_test_enabled = st.checkbox("Entry-test marks available", key="entry_test_enabled")
         entry_test_obtained = None
         entry_test_total = None
@@ -220,6 +235,14 @@ def _render_score_line(label: str, obtained: float, total: float | None) -> None
     st.sidebar.caption(f"{label}: {obtained:g}/{total:g} ({percentage:.1f}%)")
 
 
+PREVIEW_PROGRAMME = "BS Computer Science"
+
+
+def _preview_merit(university: str, profile: StudentProfile) -> float:
+    """FAST and Air University weigh engineering differently; previews are for computing."""
+    return calculate_merit(university, profile, PREVIEW_PROGRAMME)
+
+
 def _aggregate_previews(profile: StudentProfile) -> list[tuple[str, str, str]]:
     """(university, value, note) for each university, without inventing values."""
     previews = []
@@ -235,7 +258,7 @@ def _aggregate_previews(profile: StudentProfile) -> list[tuple[str, str, str]]:
             previews.append((university, "—", f"Select the {required_test} result for this preview."))
             continue
         try:
-            previews.append((university, f"{calculate_merit(university, profile):.2f}%", ""))
+            previews.append((university, f"{_preview_merit(university, profile):.2f}%", ""))
         except MeritValidationError as exc:
             # Invalid or ambiguous marks: explain instead of crashing the page,
             # and never show an invented value.
@@ -246,6 +269,7 @@ def _aggregate_previews(profile: StudentProfile) -> list[tuple[str, str, str]]:
 def _render_aggregate_previews(profile: StudentProfile) -> None:
     sidebar = st.sidebar
     sidebar.subheader("Aggregate previews")
+    sidebar.caption("For BS computing programmes.")
     previews = _aggregate_previews(profile)
     columns = sidebar.columns(2)
     for index, (university, value, _note) in enumerate(previews):
@@ -266,6 +290,9 @@ def _friendly_preview_error(message: str) -> str:
 
 # --- Programme cards -------------------------------------------------------------
 
+_CITATION_IN_TEXT_RE = re.compile(r"\s*\[[^\[\]]+, Page \d+\]")
+
+
 def _pill(text: str, css: str) -> str:
     return f'<span class="ag-pill {css}">{escape(text)}</span>'
 
@@ -280,21 +307,25 @@ def _render_programme_card(card: ProgrammeCard) -> None:
         elif card.test_compatible is False:
             pills += _pill("Different entry test needed", "ag-warn")
         else:
-            pills += _pill("No entry-test score saved", "ag-muted")
+            pills += _pill("Entry test not entered", "ag-muted")
         if card.location_note:
             pills += _pill(card.location_note, "ag-warn" if card.location_note.startswith(
                 "Alternative") else "ag-ok")
         rows = [
-            ("Aggregate", f"{card.aggregate}" + (f" · {card.aggregate_note}" if card.aggregate_note else "")),
+            ("Aggregate", f"{card.aggregate}" + (
+                f" · {card.aggregate_note}" if card.aggregate_note and card.test_compatible else "")),
             ("Entry test", card.test_compatibility),
-            ("Fee (as stated)", "<br>".join(escape(fee) for fee in card.fees)),
-            ("Budget", card.budget_status or "—"),
-            ("Historical closing merit", card.historical_closing_merit or "Not published in the documents"),
-            ("Assessment", card.assessment_reason),
+            ("Fee", "<br>".join(escape(fee) for fee in card.fees)),
+            ("Eligibility", card.eligibility),
+            ("Budget", "" if card.budget_status == "No budget saved." else card.budget_status),
+            ("Past closing merit", _CITATION_IN_TEXT_RE.sub("", card.historical_closing_merit or "")
+             or "Not published in the documents"),
+            ("Assessment", _CITATION_IN_TEXT_RE.sub("", card.assessment_reason)
+             if card.assessment != UNASSESSED or card.historical_closing_merit else ""),
         ]
         grid = "".join(
-            f'<div class="k">{escape(key)}</div><div>{value if key == "Fee (as stated)" else escape(value)}</div>'
-            for key, value in rows
+            f'<div class="k">{escape(key)}</div><div>{value if key == "Fee" else escape(value)}</div>'
+            for key, value in rows if value
         )
         st.markdown(
             f"{pills}"
@@ -304,18 +335,37 @@ def _render_programme_card(card: ProgrammeCard) -> None:
             unsafe_allow_html=True,
         )
         if card.evidence or card.notes:
-            with st.expander(f"Source evidence ({len(card.citations)} citation(s))"):
-                for line in card.evidence:
-                    st.markdown(f"**{line.label}** {line.citation}")
-                    st.caption(f"“{_display_text(line.text)}”")
+            with st.expander("Evidence"):
+                _render_quotes([(line.citation, f"{line.label}: {line.text}")
+                                for line in card.evidence])
                 for note in card.notes:
                     st.caption(f"Note: {note}")
-        st.caption("Evidence: " + ", ".join(card.citations))
+        st.caption("Sources: " + ", ".join(source_link(c) for c in card.citations))
 
 
 def _display_text(text: str) -> str:
     """Show private-use icon-font characters from web-page PDFs as spaces (display only)."""
     return "".join(" " if unicodedata.category(c) == "Co" else c for c in text)
+
+
+def _render_quotes(pairs: list[tuple[str, str]]) -> None:
+    """Complete quotations with the source, its edition and when it was collected."""
+    by_citation: dict[str, list[str]] = {}
+    for citation, text in pairs:
+        by_citation.setdefault(citation, []).append(text)
+    for citation, texts in by_citation.items():
+        st.markdown(source_link(citation))
+        st.caption(describe_source(citation))
+        for text in texts:
+            st.text(_display_text(text[:2500]))
+
+
+def _render_card_list(cards: list[ProgrammeCard], key: str) -> None:
+    """The first cards, with the rest behind a button-like toggle."""
+    shown = cards
+    if len(cards) > CARDS_SHOWN and not st.toggle(f"Show all {len(cards)} programmes", key=key):
+        shown = cards[:CARDS_SHOWN]
+    _render_cards(shown)
 
 
 def _render_cards(cards: list[ProgrammeCard]) -> None:
@@ -329,50 +379,42 @@ def _render_cards(cards: list[ProgrammeCard]) -> None:
 
 # --- Chat rendering --------------------------------------------------------------
 
-_OPTION_LIST_STARTS = ("Compared with a cited historical closing merit:", "Unassessed options.")
+def _display_reply(reply: str) -> str:
+    """The reply as a student sees it: linked sources, and one disclaimer (the footer)."""
+    reply = re.sub(r"\n\nThis is non-binding advisory guidance and does not guarantee "
+                   r"admission\.$", "", reply.strip())
+    return link_citations(reply)
 
 
-def _split_option_text(reply: str) -> tuple[str, str]:
-    """Separate the per-programme text list from the lead paragraphs of a reply."""
-    lead, listed = [], []
-    for part in reply.split("\n\n"):
-        (listed if part.startswith(_OPTION_LIST_STARTS) else lead).append(part)
-    return "\n\n".join(lead), "\n\n".join(listed)
-
-
-def _render_response(response: CounselorResponse, details: TurnDetails | None = None) -> None:
-    reply = _safe_reply(response.reply_markdown)
+def _render_response(
+    response: CounselorResponse, details: TurnDetails | None = None, key: str = "latest"
+) -> None:
+    st.markdown(_display_reply(_safe_reply(response.reply_markdown)))
     cards = list(details.programme_cards) if details is not None else []
     if not cards and response.recommendations:
         budget = response.updated_profile.max_annual_budget_pkr
         cards = [card_from_recommendation(rec, budget=budget) for rec in response.recommendations]
-    lead, listed = _split_option_text(reply) if cards else (reply, "")
-    st.markdown(lead)
-    if listed:
-        st.caption("The programme options are shown as cards below this answer.")
-        with st.expander("Text version of the options (same facts and citations)"):
-            st.markdown(listed)
-    if details is not None:
+    if details is not None and details.help_text:
+        st.caption(details.help_text)
+    if details is not None and _debug():
         # Two separate facts: who wrote the answer, and what the model was called for.
         st.markdown(
             _pill(details.answer_source, "ag-ok" if details.llm_answered else "ag-muted")
             + _pill(details.model_status, "ag-warn" if details.local_fallback else "ag-muted"),
             unsafe_allow_html=True,
         )
-    if details is not None and details.evidence:
-        with st.expander(f"Source evidence ({len(details.evidence)} passage(s))"):
-            for citation, passage in details.evidence:
-                st.markdown(f"**{citation}**")
-                st.text(_display_text(passage[:2500]))
-    elif response.citations:
-        with st.expander("Sources and citations"):
-            for citation in response.citations:
-                st.markdown(f"- {citation}")
     if cards:
-        st.subheader("Programme options")
-        _render_cards(cards)
-    if cards or "eligib" in reply.lower():
-        st.info(ADVISORY_DISCLAIMER)
+        # A toggle, because each card has its own collapsed Evidence section.
+        label = f"Show details and evidence for {len(cards)} programme"
+        if st.toggle(label + ("" if len(cards) == 1 else "s"), key=f"cards_{key}"):
+            _render_card_list(cards, key=f"all_{key}")
+    elif details is not None and details.evidence:
+        with st.expander("Evidence"):
+            _render_quotes(list(details.evidence))
+    elif response.citations:
+        with st.expander("Evidence"):
+            for citation in response.citations:
+                st.markdown(f"- {source_link(citation)}")
 
 
 def _reset_session() -> None:
@@ -387,10 +429,19 @@ def _render_header(profile: StudentProfile) -> None:
     st.title("AdmitGuide")
     st.markdown(
         '<div class="ag-subtitle">Admissions counselling for NUST, FAST-NUCES, COMSATS and '
-        "Air University. Facts come from the university documents with citations; "
-        "aggregates use deterministic project formulas. Guidance is non-binding.</div>",
+        "Air University, from their official documents.</div>",
         unsafe_allow_html=True,
     )
+    if _debug():
+        _render_diagnostics()
+    if profile.matric_obtained is not None or profile.fsc_obtained is not None:
+        columns = st.columns(4)
+        for column, (university, value, note) in zip(columns, _aggregate_previews(profile)):
+            column.metric(f"{university} aggregate", value,
+                          help=note or f"Published merit weights for {PREVIEW_PROGRAMME}.")
+
+
+def _render_diagnostics() -> None:
     tracing = ("LangSmith tracing on (inputs and outputs hidden)" if TRACING_ENABLED
                else "LangSmith tracing off (opt-in)")
     st.markdown(
@@ -399,9 +450,6 @@ def _render_header(profile: StudentProfile) -> None:
         + _pill(f"Verified programme catalog: {len(verified_catalog())} entries", "ag-muted"),
         unsafe_allow_html=True,
     )
-    columns = st.columns(4)
-    for column, (university, value, note) in zip(columns, _aggregate_previews(profile)):
-        column.metric(f"{university} aggregate", value, help=note or "Project merit formula.")
 
 
 def _counsellor_tab(history: list[dict]) -> None:
@@ -411,18 +459,18 @@ def _counsellor_tab(history: list[dict]) -> None:
         for index, question in enumerate(EXAMPLE_QUESTIONS):
             columns[index % 2].button(question, key=f"example_{index}", on_click=_queue,
                                       args=(question,), width="stretch")
-    for item in history:
+    for index, item in enumerate(history):
         with st.chat_message(item["role"]):
             if item["role"] == "user":
                 st.markdown(item["content"])
             else:
-                _render_response(item["response"], item.get("details"))
+                _render_response(item["response"], item.get("details"), key=f"turn_{index}")
 
 
 def _options_tab(profile: StudentProfile) -> None:
-    st.markdown("Programmes from the verified catalog that match your profile. Every option "
-                "below is real document evidence; none has a published historical closing "
-                "merit, so each is **Unassessed** and no chance tier is shown.")
+    st.markdown("Undergraduate programmes found in the official documents. Published closing merits "
+                "are shown as past information. None states enough to compare with your aggregate, "
+                "so no chance tier is given.")
     choice = st.selectbox("University", ("All", "NUST", "FAST-NUCES", "COMSATS", "Air University"),
                           key="options_university")
     text = "" if choice == "All" else choice
@@ -432,14 +480,13 @@ def _options_tab(profile: StudentProfile) -> None:
         return
     st.caption(f"{len(cards)} option(s). Field preferences filter the list; city and budget "
                "only change the order.")
-    _render_cards(cards)
+    _render_card_list(cards, key="options_all")
 
 
 def _demo_tab() -> None:
     st.warning(SYNTHETIC_LABEL)
     st.markdown(
-        "This tab only shows how the ranking rules work, because the real documents publish "
-        "no historical closing merits. Programmes, cutoffs, fees and the citation below are "
+        "This tab only shows how the ranking rules work. Programmes, cutoffs, fees and the citation below are "
         "invented and are never used in counselling. Tiers compare an aggregate with a "
         "closing merit using a provisional ±2 point margin; they are not admission "
         "probabilities."
@@ -478,6 +525,7 @@ def main() -> None:
     with demo:
         _demo_tab()
 
+    st.caption(ADVISORY_DISCLAIMER)
     prompt = st.chat_input("Ask about NUST, FAST-NUCES, COMSATS or Air University")
     prompt = prompt or st.session_state.pop("queued_prompt", None)
     if prompt:

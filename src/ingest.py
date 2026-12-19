@@ -1,5 +1,5 @@
 
-"""Ingest official university prospectus PDFs into persistent ChromaDB."""
+"""Ingest official university documents (PDFs and website snapshots) into ChromaDB."""
 
 from pathlib import Path
 import re
@@ -13,6 +13,7 @@ from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
 from src.retriever import model_cache_dir
+from src.sources import is_unchanged, read_snapshot, source_for, sources
 
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
@@ -104,11 +105,32 @@ def read_pdf_pages(pdf_path: Path) -> list[Document]:
     return documents
 
 
+def read_web_snapshot(path: Path) -> list[Document]:
+    """One website snapshot as a single page, with its address and collection date.
+
+    Only a registered file whose content still matches its hash is read. The address and
+    date are kept as metadata but not embedded, so they do not affect the search.
+    """
+    source = source_for(f"[{path.name}, Page 1]")
+    if source is None or not is_unchanged(path.name):
+        print(f"Skipped (not registered or changed): {path.name}")
+        return []
+    extra = {"source_type": source.kind, "source_url": source.url or "",
+             "retrieved_on": source.retrieved_on}
+    return [Document(
+        text=f"{source.title}\n{read_snapshot(path)}",
+        metadata={"university": identify_university(path.name), "page_label": "1",
+                  "source_file": path.name, **extra},
+        excluded_embed_metadata_keys=list(extra),
+        excluded_llm_metadata_keys=list(extra),
+    )]
+
+
 def ingest_pdf_directory(
     input_dir: Path = Path("data/raw_pdfs"),
     persist_dir: Path = Path("chroma_db"),
 ) -> int:
-    """Ingest official prospectus PDFs and return indexed node count."""
+    """Ingest official PDFs and registered web snapshots; return the indexed node count."""
 
     input_dir = Path(input_dir)
     persist_dir = Path(persist_dir)
@@ -128,6 +150,12 @@ def ingest_pdf_directory(
     for pdf_path in pdf_files:
         print(f"Reading: {pdf_path.name}")
         documents.extend(read_pdf_pages(pdf_path))
+
+    # Snapshots are registered for data/raw_pdfs only, so another folder adds none.
+    snapshots = sorted(p for p in input_dir.glob("*.txt") if p.name in sources())
+    for path in snapshots:
+        print(f"Reading: {path.name}")
+        documents.extend(read_web_snapshot(path))
 
     if not documents:
         raise ValueError("No readable text found in the PDF files.")
@@ -198,6 +226,7 @@ def ingest_pdf_directory(
     _swap_in_staging(client, collection)
 
     print(f"\nPDF files processed: {len(pdf_files)}")
+    print(f"Web snapshots processed: {len(snapshots)}")
     print(f"Pages extracted: {len(documents)}")
     print(f"Chunks indexed: {len(nodes)}")
     print(f"Database location: {persist_dir.resolve()}")

@@ -1,0 +1,45 @@
+Official web page snapshot: FAST programmes by campus
+URL: https://www.nu.edu.pk/Degree-Programs
+Retrieved: 2026-12-19
+--- page text ---
+Program Offered
+Computing Course Catalogue
+Management Course Catalogue
+Updated on: 19-Dec-2026
+Note: The NUCES offers Under-graduate, Graduate and Postgraduate programs in following disciplines.
+Programs | Chiniot-Faisalabad | Islamabad | Karachi | Lahore | Multan | Peshawar
+Under-Graduate Programs
+Bachelor of Business Administration | Yes | Yes | | Yes | |
+Bachelor of Science (Accounting and Finance) | | Yes | | Yes | |
+Bachelor of Science (Artificial Intelligence) | Yes | Yes | Yes | Yes | Yes | Yes
+Bachelor of Science (Business Analytics) | Yes | Yes | Yes | Yes | Yes |
+Bachelor of Science (Civil Engineering) | | | | Yes | |
+Bachelor of Science (Computer Engineering) | Yes | Yes | Yes | Yes | | Yes
+Bachelor of Science (Computer Science) | Yes | Yes | Yes | Yes | Yes | Yes
+Bachelor of Science (Cyber Security) | | Yes | Yes | Yes | |
+Bachelor of Science (Data Science) | | Yes | Yes | Yes | |
+Bachelor of Science (Electrical Engineering) | Yes | Yes | Yes | Yes | |
+Bachelor of Science (Financial Technology) | Yes | Yes | Yes | Yes | |
+Bachelor of Science (Software Engineering) | Yes | Yes | Yes | Yes | Yes | Yes
+Graduate Programs
+Master of Business Administration | Yes | | | | |
+Master of Science (Applied Artificial Intelligence in Health Sciences) | | Yes | | | |
+Master of Science (Applied Linguistics) | | | | Yes | |
+Master of Science (Civil Engineering) | | | | Yes | |
+Master of Science (Computational Intelligence) | | | | Yes | |
+Master of Science (Computer Engineering) | | Yes | | | |
+Master of Science (Computer Science) | Yes | Yes | | | | Yes
+Master of Science (Cyber Security) | | Yes | | | |
+Master of Science (Data Science) | Yes | Yes | | | | Yes
+Master of Science (Electrical Engineering) | Yes | Yes | | Yes | |
+Master of Science (Industrial and Technology Management) | | Yes | | | |
+Master of Science (Intelligent Embedded Systems) | | Yes | | | |
+Master of Science (Mathematics) | | | | Yes | |
+Master of Science (Software Engineering) | | Yes | | | |
+Postgraduate Programs
+Doctor of Philosophy (Civil Engineering) | | Yes | | Yes | |
+Doctor of Philosophy (Computer Science) | Yes | Yes | Yes | Yes | | Yes
+Doctor of Philosophy (Electrical Engineering) | Yes | Yes | Yes | Yes | |
+Doctor of Philosophy (Management Sciences) | | Yes | | Yes | |
+Doctor of Philosophy (Mathematics) | | | | Yes | |
+Doctor of Philosophy (Software Engineering) | | Yes | Yes | | |

@@ -14,6 +14,7 @@ from langchain_core.tools import tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
+import src.tools as tools_module
 from src.schemas import ProgramRecommendation, StudentProfile
 from src.tools import (
     AIR_UNIVERSITY,
@@ -32,6 +33,7 @@ from src.tools import (
     calculate_merit_tool,
     calculate_percentage,
     classify_tier,
+    formula_options,
     get_formula,
     historical_margin,
     normalize_university,
@@ -77,9 +79,11 @@ def test_formula_is_immutable():
         FORMULA_REGISTRY[NUST].matric_weight = 0.5  # type: ignore[misc]
 
 
-def test_formula_notes_flag_demo_status():
-    for formula in FORMULA_REGISTRY.values():
-        assert "not verified" in formula.note
+def test_formulas_name_the_document_that_publishes_them():
+    for university in FORMULA_REGISTRY:
+        for formula in formula_options(university):
+            assert tools_module.is_valid_citation(formula.citation)
+            assert "Confirm" in formula.note
 
 
 def test_formula_rejects_weights_not_summing_to_one():
@@ -223,7 +227,7 @@ def test_merit_validation_error_is_value_error():
     ("university", "test_type", "part1"),
     [
         (NUST, "NET", True),
-        (FAST_NUCES, "NU", False),
+        (FAST_NUCES, "NU", True),  # published: Part-1 counts while Part-2 is awaited
         (COMSATS, "NTS_NAT", False),
         (AIR_UNIVERSITY, "AU_CBT", True),
     ],
@@ -426,8 +430,19 @@ def test_au_part1_uses_part1_marks():
     assert calculate_merit(AIR_UNIVERSITY, profile) == 76.50
 
 
-@pytest.mark.parametrize("university", [FAST_NUCES, COMSATS])
-def test_part1_rejected_where_contract_does_not_specify_it(university):
+# FAST Part-1: Matric 90, Part-1 440/550 = 80, NU 74
+#   computing 0.10*90 + 0.40*80 + 0.50*74 = 9 + 32 + 37 = 78.00
+#   engineering 0.17*90 + 0.50*80 + 0.33*74 = 15.30 + 40 + 24.42 = 79.72
+@pytest.mark.parametrize("programme, expected", [
+    ("BS Computer Science", 78.00), ("BS Electrical Engineering", 79.72)])
+def test_fast_part1_uses_part1_marks(programme, expected):
+    profile = make_profile(FAST_NUCES, fsc_part1_only=True, fsc_obtained=440, fsc_total=550,
+                           matric_obtained=990, entry_test_obtained=74, entry_test_total=100)
+    assert calculate_merit(FAST_NUCES, profile, programme) == expected
+
+
+@pytest.mark.parametrize("university", [COMSATS])
+def test_part1_rejected_where_documents_do_not_mention_it(university):
     profile = make_profile(university, fsc_part1_only=True, fsc_obtained=440, fsc_total=550)
     with pytest.raises(MeritValidationError, match="Part-1-only calculation is not supported"):
         calculate_merit(university, profile)
@@ -490,6 +505,7 @@ def test_calculate_merit_tool_keeps_part1_total_check():
     message = calculate_merit_tool.invoke(
         {
             "university": "AU",
+            "programme": "BS Computer Science",
             "profile": {
                 "matric_obtained": 990,
                 "fsc_obtained": 440,
@@ -906,10 +922,12 @@ def test_tool_names_are_unchanged():
     assert recommend_programmes_tool.name == "recommend_programmes_tool"
 
 
-def test_argument_schemas_are_unchanged():
-    # Reference tools with the original P1 signatures.
+def test_argument_schemas_match_the_signatures():
+    # The original P1 signatures plus one optional argument (phase I8): programme.
     @tool
-    def calculate_merit_tool(university: str, profile: StudentProfile) -> float:
+    def calculate_merit_tool(
+        university: str, profile: StudentProfile, programme: str | None = None
+    ) -> float:
         """ref"""
 
     @tool
@@ -933,7 +951,7 @@ def test_calculate_tool_description_lists_universities_tests_and_limits():
         assert university in description
         assert formula.entry_test_type in description
     assert "never estimate merit yourself" in description
-    assert "Part-1" in description and "demo" in description
+    assert "Part-1" in description and "Pass the programme name for FAST-NUCES" in description
     assert "does not guarantee admission" in description
 
 
@@ -982,8 +1000,11 @@ def test_successful_merit_tool_returns_float():
         (merit_call(entry_test_type="NU"), "NUST requires entry test NET, got NU."),
         (merit_call(entry_test_type=None), "Entry test type is missing"),
         (merit_call(fsc_part1_only=True, fsc_obtained=440), "Part-1 total is missing"),
-        (merit_call("FAST", entry_test_type="NU", fsc_part1_only=True,
+        (merit_call("COMSATS", entry_test_type="NTS_NAT", fsc_part1_only=True,
                     fsc_obtained=440, fsc_total=550), "Part-1-only calculation is not supported"),
+        (merit_call("FAST", entry_test_type="NU"), "The programme is needed"),
+        ({**merit_call("AU", entry_test_type="AU_CBT"), "programme": "Software Engineering"},
+         "The programme is needed"),
     ],
 )
 def test_merit_tool_returns_actionable_error_messages(call, expected):
@@ -1473,12 +1494,12 @@ def cache_candidates():
         [make_candidate(program_name=f"P{i}", historical_closing_merit=70.0 + i)
          for i in range(6)]
         + [make_candidate(university="nust", program_name="Alias", historical_closing_merit=78.0)]
-        + [make_candidate(FAST_NUCES, program_name=f"F{i}") for i in range(3)]
+        + [make_candidate(FAST_NUCES, program_name=f"BS Computer Science {i}") for i in range(3)]
         + [make_candidate(university="UET", program_name=f"U{i}") for i in range(2)]
     )
 
 
-def test_calculate_merit_runs_once_per_canonical_university(monkeypatch):
+def test_calculate_merit_runs_once_per_published_formula(monkeypatch):
     expected = rank_programmes(net_profile(), cache_candidates())
     calls = counting(monkeypatch, "_merit_for_formula")
     report = assess_programmes(net_profile(), cache_candidates())

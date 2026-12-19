@@ -1,0 +1,142 @@
+Official web page snapshot: Air University test and merit criteria
+URL: https://webdata.au.edu.pk/Pages/Admission/prepare_adm_test.aspx
+Retrieved: 2026-12-19
+--- page text ---
+Prepare for Admission Test
+AU-CBT test composition by HSSC group, entry test exemption criteria, aggregate merit formulas, and postgraduate test requirements.
+AU-CBT Composition
+All HSSC Groups 1. Pre-Engineering 2. Pre-Medical 3. Arts Group 4. Computer Science 5. General Science 6. Commerce Group
+1. For Candidates with 12 Years Education in Pre-Engineering Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 25%
+Arithmetic
+Algebra
+Geometry
+Subject: Physics 10%
+Subject: Chemistry 10%
+Subject: Mathematics 10%
+2. For Candidates with 12 Years Education in Pre-Medical Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 15%
+Arithmetic
+Algebra
+Geometry
+Subject: Physics 10%
+Subject: Chemistry 10%
+Subject: Biology 20%
+3. For Candidates with 12 Years Education in Arts Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 15%
+Arithmetic
+Algebra
+Geometry
+Subject: Islamiat 10%
+Subject: Pakistan Studies 10%
+General Knowledge + Current Affairs 10% + 10%
+4. For Candidates with 12 Years Education in Computer Science Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 25%
+Arithmetic
+Algebra
+Geometry
+Subject: Physics 10%
+Subject: Computer 10%
+Subject: Mathematics 10%
+5. For Candidates with 12 Years Education in General Science Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 25%
+Arithmetic
+Algebra
+Geometry
+Subject: Mathematics 10%
+Subject: Statistics 10%
+Subject: Economics 10%
+6. For Candidates with 12 Years Education in Commerce Group Total: 100%
+English 20%
+Sentence Completion
+Analogy
+Antonym
+Comprehension
+Synonym
+Analytical 25%
+Scenario Based
+Statements Based
+Quantitative 15%
+Arithmetic
+Algebra
+Geometry
+Subject: Accounts 14%
+Subject: Commerce 13%
+Subject: Economics 13%
+Exemption Criteria
+For All Engineering Programs
+As per PEC revised criteria for admission in Engineering programs, exemption is awarded on the basis of following pre-qualification of test: NAT-IE, NAT-ICS, USAT-E, USAT-CS (For HSSC in Computer Related Group), Entrance Tests conducted by UET Lahore, NED-UET Karachi, MUET Jamshero, NUST Islamabad , ETEA-KPK & HEC USAT-E.
+For All Computer Studies Related Programs
+Exemption awarded on the basis of NAT-ICS, NAT-IE ,NAT-IM,USAT-E, USAT-M & USAT-CS
+For All Business/ Management Studies Related Programs
+At least 1100 in SAT-1 OR All 6 types of NAT / USAT
+BS Physics
+Exemption awarded on the basis of NAT-ICS, NAT-IM, NAT-IE, USAT-E, USAT-CS & USAT-M.
+BS Mathematics
+Exemption awarded on the basis of NAT-ICS, NAT-IGS, NAT-IE, USAT-E, USAT-CS & USAT-GS.
+BS English, Psychology & International Relations
+All 6 types of NAT / USAT
+Note:
+- Pre-qualified NAT/USAT must relate to candidate's HSSC qualification
+- Minimum 50 score is required for exemption
+- Test must be passed with in last one year from AU closing date of Admission.
+Aggregate Merit Formulation Criteria & Postgraduate Test Requirements
+Aggregate Merit Formulation Criteria for UG Programs
+For Engineering Programs
+SSC/ Equivalent (%) | HSSC/ Equivalent (%) | Entrance Test (%) | Total (%)
+10 % | 50 % | 40 % | 100 %
+For Non-Engineering Programs
+SSC/ Equivalent (%) | HSSC/ Equivalent (%) | Entrance Test (%) | Total (%)
+15 % | 35 % | 50 % | 100 %
+Aggregate Merit Formulation Criteria for MBA / MS / M.Phil Programs
+Terminal Degree Weightage (%) | Entrance Test (%) | Total (%)
+50 % | 50 % | 100 %
+MBA/MS Candidates:
+NTS GAT-General/HEC-HAT Test with relevant category (at least 50 score).
+PhD Candidates:
+NTS GAT-Subject Test (at least 60 score).

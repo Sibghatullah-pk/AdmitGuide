@@ -1,0 +1,216 @@
+Official web page snapshot: FAST eligibility criteria
+URL: https://www.nu.edu.pk/Admissions/EligibilityCriteria
+Retrieved: 2026-12-19
+--- page text ---
+Eligibility Criteria
+Last Updated on: 10-Aug-2026
+Undergraduate Programs
+Those who have taken the HSSC or an equivalent examination and are awaiting result are also eligible to apply. The four-year undergraduate programs of full time study are divided into eight semesters.
+1. BS (Engineering Programs)
+| | Engineering
+Degree |
+Bachelor of Science (Civil Engineering)
+Bachelor of Science (Electrical Engineering)
+Bachelor of Science (Computer Engineering)
+Admission Test | Applicant must select only one out of the three admission test options | FAST-NUCES
+SAT
+NTS NAT-IE (NTS test from specific universities will not be acceptable)
+Eligibility | 1 | SSC (Matric) or an equivalent examination | 60% minimum marks
+2 | HSSC (FSc) or an equivalent examination | 60% minimum marks
+3 | Courses studied at HSSC or equivalent level | Pre-Engg (Chemistry, Mathematics, Physics) OR ICS (Computer Science, Mathematics, Physics)
+Selection Criteria | 1 | Weightage of Admission Test marks | 33%
+2 | Weightage of HSSC/equivalent | 50%
+3 | Weightage of SSC/equivalent | 17%
+Weightage of HSSC marks shall be calculated based on (which ever is applicable) at the time of compilation of merit list
+Marks obtained in HSSC part I and II OR
+Marks obtained in HSSC part I if HSSC part II not available OR
+Marks/Percentage given in IBCC equivalence certificate of A-level OR
+Marks/Percentage given in IBCC equivalence certificate of O-level
+Merit cut-off marks to be determined by the University
+NOTE: All documents/transcripts will be checked at the time of admission.Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+2. BS (Computing Programs)
+| | Computing
+Degree |
+Bachelor of Science (Artificial Intelligence)
+Bachelor of Science (Computer Science)
+Bachelor of Science (Cyber Security)
+Bachelor of Science (Data Science)
+Bachelor of Science (Software Engineering)
+Admission Test | Applicant must select only one out of the three admission test options | FAST-NUCES
+SAT
+NTS NAT-IE, NAT-ICS (NTS test from specific universities will not be acceptable)
+Eligibility | 1 | SSC (Matric) or an equivalent examination | 60% minimum marks
+2 | HSSC (FSc) or an equivalent examination | 50% minimum marks
+3 | Courses studied at HSSC or equivalent level | Mathematics
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of HSSC/equivalent | 40%
+3 | Weightage of SSC/equivalent | 10%
+Computing Domain:
+Pre-medical students who have passed additional maths or they are waiting for results are eligible to apply for admission in computing programs.
+Weightage of HSSC marks shall be calculated based on (whichever is applicable) at the time of compilation of merit list
+Marks obtained in HSSC part I and II OR
+Marks obtained in HSSC part I if result of HSSC part II not available OR
+Marks/Percentage given in IBCC equivalence certificate of A-level OR
+Marks/Percentage given in IBCC equivalence certificate of O-level
+Merit cut-off marks to be determined by the University
+Note:
+All documents/transcripts will be checked at the time of admission.Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+3. BBA / BS (Accounting and Finance / Business Analytics / Financial Technology)
+| | Business Administration
+Degree |
+Bachelor of Business Administration
+Bachelor of Science (Accounting and Finance)
+Bachelor of Science (Business Analytics)
+Bachelor of Science (Financial Technology)
+Admission Test | Applicant must select only one out of the three admission test options | FAST-NUCES
+SAT
+NTS NAT-IE, NAT-ICS, NAT-ICOM, NAT-IGS (NTS test from specific universities will not be acceptable)
+Eligibility | 1 | SSC (Matric) or an equivalent examination | 60% minimum marks
+2 | HSSC (FSc) or an equivalent examination | 50% minimum marks
+3 | Courses studied at HSSC or equivalent level | N.A
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of HSSC/equivalent | 40%
+3 | Weightage of SSC/equivalent | 10%
+Weightage of HSSC marks shall be calculated based on (whichever is applicable) at the time of compilation of merit list
+Marks obtained in HSSC part I and II OR
+Marks obtained in HSSC part I if result of HSSC part II not available OR
+Marks/Percentage given in IBCC equivalence certificate of A-level OR
+Marks/Percentage given in IBCC equivalence certificate of O-level
+Merit cut-off marks to be determined by the University
+NOTE: All documents/transcripts will be checked at the time of admission.Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+Master's Programs
+1. MBA / MS (Business Analytics) / MS (Global Virtual Management)
+| | Business Administration
+Degree | | Master of Business Administration
+Master of Science (Business Analytics)
+Master of Science (Global Virtual Management)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-2* OR NU Admission Test
+Eligibility | Degree earned from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+2. MS (Software Project Management)
+| | Computing
+Degree | | Master of Science (Software Project Management)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Degree earned in relevant subject of Science from a recognized University after 16 years of education AND 2 years of post graduation experience related to Software Development Lifecycle (SDLC) activities gained as a software engineer (or similar role e.g., quality assurance engineer, etc.) in a professional software development firm. | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+3. MS (Artificial Intelligence / Computer Science / Cyber Security / Software Engineering / Data Science)
+| | Computing
+Degree | | Master of Science (Artificial Intelligence)
+Master of Science (Cyber Security)
+Master of Science (Computer Science)
+Master of Science (Data Science)
+Master of Science (Software Engineering)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Degree earned in relevant subject of Computing domain including BE (Computer Engineering) / (Software Engineering) from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+4. MS (Applied Artificial Intelligence in Health Sciences)
+Degree | | Master of Science (Applied Artificial Intelligence in Health Sciences)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Degree earned in relevant discipline1 from a recognized University after minimum 16 years of education. 1MBBS, DBS, Pharm-D, DPT, BS Nursing, BS Medical Laboratory Technology, BS Public Health, BS Biotechnology and other similar fields. 1BS Biology, Biochemistry, Microbiology, Genetics, Environmental Sciences and other similar fields | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+5. MS (Computational Intelligence)
+Degree | | Master of Science (Computational Intelligence)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | BS degree in Engineering fields (other than Computer Engineering and Software Engineering) i.e. Telecom Engineering, Electrical Engineering, Electronics Engineering, Mechanical Engineering, Bio-Medical Engineering and other similar fields BS (Mathematics), BS (Applied Mathematics), BS (Applied Physics) and other similar fields | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+6. MS (Electrical Engineering)
+| | Engineering
+Degree | | Master of Science (Electrical Engineering)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Bachelor of Science (Electrical, Telecommunications, or Computer Engineering, etc.) or equivalent degree from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+7. MS (Computer Engineering)
+| | Engineering
+Degree | | Master of Science (Computer Engineering)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Bachelor of Science (Computer Engineering, Electrical, Telecommunications, Electronics etc.) or equivalent degree from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+8. MS (Civil Engineering)
+| | Engineering
+Degree | | Master of Science (Civil Engineering)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Bachelor of Science (Civil Engineering) or equivalent degree from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+9. MS (Intelligent Embedded Systems / Industrial and Technology Management)
+| | Engineering
+Degree | | Master of Science (Intelligent Embedded Systems)
+Master of Science (Industrial and Technology Management)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Degree in relevant subject of Engineering from a recognized University after 16 years of education | Minimum 60% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (Bachelor) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+10. MS (Mathematics)
+| | Sciences and Humanities
+Degree | | Master of Science (Mathematics)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-1* OR NU Admission Test
+Eligibility | Degree in a relevant subject or a related discipline earned from a recognized University after 16 years of education | Minimum 55% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (4 year Bachelor or 2 year Bachelor/2 year Master) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+11. MS (Applied Linguistics)
+| | Sciences and Humanities
+Degree | | Master of Science (Applied Linguistics)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-3* OR NU Admission Test
+Eligibility | Master Degree in English Language Teaching (ELT), or Teaching English as a Second Language (TESL) or English Literature (EL) or a related discipline after 16 years of education | Minimum 55% marks or CGPA of at least 2.00 on a scale of 4.00
+Selection Criteria | 1 | Weightage of Admission Test marks | 50%
+2 | Weightage of past academic record (4 year Bachelor or 2 year Bachelor/2 year Master) | 50%
+* For details, please visit http://etc.hec.gov.pk
+Note1: Merit cut-off marks to be determined by the University
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.
+PhD. Programs
+1. PhD (Civil Engineering / Computer Science / Electrical Engineering / Management Sciences / Mathematics / Software Engineering / English)
+Degree | | PhD (Computer Science)
+PhD (Software Engineering)
+PhD (Civil Engineering)
+PhD (Electrical Engineering)
+PhD (Management Sciences)
+PhD (Mathematics)
+PhD English (Linguistics)
+Admission Test | Applicant must select only one out of the two admission test options | HAT-Subject for PhD* OR NU Admission Test
+Eligibility | Degree in relevant subject earned from a recognized university, after 18 years of education | Minimum 60% marks or CGPA of at least 3.00 on a scale of 4.00 in the MS/MPhil/Equivalent
+Selection Criteria | 1 | Weightage of Admission Test marks | 60%
+2 | Interview to assess research potential | 40%
+Admission of PhD students having, a CGPA < 3.0 (out of 4.0 in the semester system) or < 60% (in the annual system) in the MS/MPhil/Equivalent degree:
+Students having a minimum CGPA of 2.90 (out of 4.00 in semester system) or 58% (in the annual system) are provisionally admitted into PhD degree provided they successfully complete a Zero Semester.
+Zero Semester shall be a regular semester offered in the university in which the students shall study additional courses of 9 CH of level 7 and score minimum 3.00 out of 4.00 GPA. The additional courses shall be approved by the Graduate Studies Committee (GSC).
+The GSC shall recommend admission to PhD if it is satisfied that the student’s knowledge of primary area (level 7) has sufficiently prepared him/her to undertake the course of studies of the doctoral program.
+* For details, please visit http://etc.hec.gov.pk
+Note1: The applicant must obtain a minimum of 60% marks in the HAT/NU Admission Test, after which the merit will be determined based on the 60% HAT/NU Admission Test and 40% panel evaluation.
+Note2: All documents/transcripts will be checked at the time of admission. Any incorrect/false information submitted by the applicant or any attempt to hide information will lead to disqualification of the candidate for admission.

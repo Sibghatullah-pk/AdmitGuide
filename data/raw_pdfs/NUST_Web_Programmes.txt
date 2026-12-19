@@ -1,0 +1,58 @@
+Official web page snapshot: NUST programmes and institutions
+URL: https://nust.edu.pk/admissions/undergraduates/list-of-ug-programmes-and-institutions/
+Retrieved: 2026-12-19
+--- page text ---
+LIST OF UG PROGRAMMES AND INSTITUTIONS
+ENGINEERING PROGRAMMES
+Programmes | Institutions
+Mechanical Engineering | School of Mechanical and Manufacturing Engineering, Islamabad (SMME) College of Electrical and Mechanical Engineering, Rawalpindi (CoEME) Pakistan Navy Engineering College, Karachi (PNEC)
+Electrical Engineering | School of Electrical Engineering and Computer Science, Islamabad (SEECS) College of Electrical and Mechanical Engineering, Rawalpindi (CoEME) Pakistan Navy Engineering College, Karachi (PNEC) Military College of Signals, Rawalpindi (MCS)
+Mechatronics Engineering | College of Electrical and Mechanical Engineering, Rawalpindi (CoEME)
+Civil Engineering | School of Civil and Environmental Engineering, Islamabad (SCEE) Military College of Engineering, Risalpur (MCE) NUST Balochistan Campus, Quetta (NBC)
+Chemical Engineering | School of Chemical and Materials Engineering, Islamabad (SCME)
+Metallurgy and Materials Engineering | School of Chemical and Materials Engineering, Islamabad (SCME)
+Avionics Engineering | College of Aeronautical Engineering, Risalpur (CAE)
+Aerospace Engineering | School of Mechanical and Manufacturing Engineering, Islamabad (SMME) College of Aeronautical Engineering, Risalpur (CAE)
+Environmental Engineering | School of Civil and Environmental Engineering, Islamabad (SCEE)
+Naval Architecture and Marine Engineering | Pakistan Navy Engineering College, Karachi (PNEC)
+Software Engineering | Military College of Signals, Rawalpindi (MCS) School of Electrical Engineering and Computer Science, Islamabad (SEECS)
+Computer Engineering | College of Electrical and Mechanical Engineering, Rawalpindi (CoEME) School of Electrical Engineering and Computer Science, Islamabad (SEECS)
+BE Information Security | Military College of Signals, Rawalpindi (MCS)
+Geoinformatics Engineering | School of Civil and Environmental Engineering, Islamabad (SCEE)
+Energy Engineering | US – Pakistan Center for Advanced Studies in Energy (USPCAS-E)
+COMPUTING PROGRAMMES
+Programmes | Institutions
+BS Computer Science | School of Electrical Engineering and Computer Science, Islamabad (SEECS) NUST Balochistan Campus, Quetta (NBC) Pakistan Navy Engineering College, Karachi (PNEC)
+BS Data Science | School of Electrical Engineering and Computer Science, Islamabad (SEECS)
+BS Bioinformatics | School of Interdisciplinary Engineering & Sciences, Islamabad (SINES)
+BS Artificial Intelligence | School of Electrical Engineering and Computer Science, Islamabad (SEECS) NUST Balochistan Campus, Quetta (NBC)
+BUSINESS STUDIES & SOCIAL SCIENCES / LLB
+Programmes | Institutions
+B achelor of Business Administratio n | NUST Business School, Islamabad (NBS)
+BS Accounting and Finance | NUST Business School, Islamabad (NBS)
+BS Tourism and Hospitality Management | NUST Business School, Islamabad (NBS)
+BS Economics | School of Social Sciences & Humanities, Islamabad (S3H)
+BS Mass Communication | School of Social Sciences & Humanities, Islamabad (S3H)
+BS Psychology | School of Social Sciences & Humanities, Islamabad (S3H)
+BS Liberal Arts & Humanities | School of Social Sciences & Humanities, Islamabad (S3H)
+Bachelor of Public Administration | Jinnah School of Public Policy & Leadership, Islamabad (JSPPL)
+LLB | NUST Law School, Islamabad (NLS)
+BS International Relations | Centre for International Peace & Stability, Islamabad (CIPS)
+ARCHITECTURE & INDUSTRIAL DESIGN
+Programmes | Institutions
+B achelor of Architecture | School of Art, Design and Architecture, Islamabad (SADA)
+B achelor of Industrial Design | School of Art, Design and Architecture, Islamabad (SADA)
+NATURAL SCIENCES
+Programmes | Institutions
+BS Mathematics | School of Natural Sciences, Islamabad (SNS)
+BS Physics | School of Natural Sciences, Islamabad (SNS)
+BS Chemistry | School of Natural Sciences, Islamabad (SNS)
+APPLIED SCIENCES
+Programmes | Institutions
+BS Biotechnology | Atta Ur Rehman School of Applied Biosciences, Islamabad (ASAB)
+BS Agriculture | Atta Ur Rehman School of Applied Biosciences, Islamabad (ASAB)
+BS Environmental Science | School of Civil and Environmental Engineering, Islamabad (SCEE)
+INTERDISCIPLINARY PROGRAMMES
+Programmes | Institutions
+BS Robotics & AI | School of Mechanical and Manufacturing Engineering, Islamabad (SMME) College of Electrical and Mechanical Engineering, Rawalpindi (CoEME)
+BS Food Science and Technology | Atta Ur Rehman School of Applied Biosciences, Islamabad (ASAB)

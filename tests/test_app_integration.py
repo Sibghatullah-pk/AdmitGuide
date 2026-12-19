@@ -142,11 +142,14 @@ def test_part1_without_marks_asks_for_the_part1_total():
     assert response.updated_profile.fsc_obtained is None
 
 
-def test_part1_at_university_without_part1_support_is_explained():
-    (response,) = _turns(
-        "Matric 990/1100, FSc Part-1 480/550, NU test 74/100. Calculate my FAST aggregate."
-    )
-    assert "Part-1-only calculation is not supported for FAST-NUCES" in response.reply_markdown
+def test_part1_is_used_for_fast_and_explained_for_comsats():
+    fast, comsats = (_turns(
+        f"Matric 990/1100, FSc Part-1 480/550, {test} 74/100. Calculate my {name} aggregate."
+    )[0].reply_markdown for test, name in (("NU test", "FAST"), ("NTS NAT", "COMSATS")))
+    # The FAST eligibility page accepts Part-I marks; the COMSATS prospectus does not say so.
+    assert "FAST-NUCES aggregate: 80.91% for computing and business programmes" in fast
+    assert "for engineering programmes (Matric 17%, FSc 50%, NU test 33%)" in fast
+    assert "Part-1-only calculation is not supported for COMSATS" in comsats
 
 
 # --- Agent: profile passed by the UI ------------------------------------------

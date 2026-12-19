@@ -4,10 +4,12 @@ All arithmetic in this module is plain, deterministic Python. No language model,
 API, or network call is ever used to compute merit. Aggregates are computed in
 exact rational arithmetic (``fractions.Fraction``) and rounded half-up once.
 
-The formula weights below are the AdmitGuide *project-contract / demo* weights
-taken from the branch task specification. They are NOT independently verified
-official admission criteria; always confirm against the current official
-prospectus of each university.
+The formula weights are the ones each university publishes; every formula names the
+stored document that states them, and tests compare the two. FAST-NUCES and Air
+University publish different weights for engineering programmes, so the programme
+decides the formula. When it is not clear which one applies, the tools ask instead
+of choosing. A published formula can change each cycle: the result is guidance, not
+an official score.
 """
 
 import math
@@ -42,8 +44,7 @@ SCHEMA_ENTRY_TEST_TYPES = frozenset(
 SCHEMA_FULL_FSC_TOTAL = StudentProfile.model_fields["fsc_total"].default
 
 FORMULA_DISCLAIMER = (
-    "Project-contract/demo weights; not verified official admission criteria. "
-    "Confirm with the current official prospectus."
+    "Weights published by the university. Confirm them for your admission cycle."
 )
 
 
@@ -57,8 +58,9 @@ class MeritFormula:
 
     Weights are fractions (0.10 == 10%) and must sum to 1.
     ``entry_test_type`` is the single schema test code the formula accepts.
-    ``part1_supported`` is True only where the project contract explicitly
-    allows FSc Part-1 marks while the full FSc result is awaited.
+    ``part1_supported`` is True only where the university's documents accept FSc
+    Part-1 marks while the full FSc result is awaited. ``programmes`` says which
+    programmes the weights are for and ``citation`` where they are published.
     """
 
     university: str
@@ -68,6 +70,8 @@ class MeritFormula:
     entry_test_type: str | None = None
     part1_supported: bool = False
     note: str = FORMULA_DISCLAIMER
+    programmes: str = "all programmes"
+    citation: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.university, str) or not self.university.strip():
@@ -111,20 +115,44 @@ FAST_NUCES = "FAST-NUCES"
 COMSATS = "COMSATS"
 AIR_UNIVERSITY = "Air University (AU)"
 
+# The general formula of each university. For FAST-NUCES and Air University it covers
+# the programmes named in ``programmes``; engineering has its own entry below.
 FORMULA_REGISTRY: Mapping[str, MeritFormula] = MappingProxyType(
     {
-        # Part-1 support only where the branch contract states it (NUST, AU).
         NUST: MeritFormula(
-            NUST, 0.10, 0.15, 0.75, entry_test_type="NET", part1_supported=True
+            NUST, 0.10, 0.15, 0.75, entry_test_type="NET", part1_supported=True,
+            citation="[NUST_Web_Merit.txt, Page 1]",
         ),
         FAST_NUCES: MeritFormula(
-            FAST_NUCES, 0.10, 0.40, 0.50, entry_test_type="NU", part1_supported=False
+            FAST_NUCES, 0.10, 0.40, 0.50, entry_test_type="NU", part1_supported=True,
+            programmes="computing and business programmes",
+            citation="[FAST_Web_Eligibility.txt, Page 1]",
         ),
+        # The COMSATS prospectus does not say that Part-1 marks can be used.
         COMSATS: MeritFormula(
-            COMSATS, 0.10, 0.40, 0.50, entry_test_type="NTS_NAT", part1_supported=False
+            COMSATS, 0.10, 0.40, 0.50, entry_test_type="NTS_NAT", part1_supported=False,
+            citation="[COMSATS_Prospectus_2026.pdf, Page 46]",
         ),
         AIR_UNIVERSITY: MeritFormula(
-            AIR_UNIVERSITY, 0.15, 0.35, 0.50, entry_test_type="AU_CBT", part1_supported=True
+            AIR_UNIVERSITY, 0.15, 0.35, 0.50, entry_test_type="AU_CBT", part1_supported=True,
+            programmes="non-engineering programmes",
+            citation="[AU_Web_Test_and_Merit.txt, Page 1]",
+        ),
+    }
+)
+
+# Separate published weights for engineering programmes.
+ENGINEERING_FORMULAS: Mapping[str, MeritFormula] = MappingProxyType(
+    {
+        FAST_NUCES: MeritFormula(
+            FAST_NUCES, 0.17, 0.50, 0.33, entry_test_type="NU", part1_supported=True,
+            programmes="engineering programmes",
+            citation="[FAST_Web_Eligibility.txt, Page 1]",
+        ),
+        AIR_UNIVERSITY: MeritFormula(
+            AIR_UNIVERSITY, 0.10, 0.50, 0.40, entry_test_type="AU_CBT", part1_supported=True,
+            programmes="engineering programmes",
+            citation="[AU_Web_Test_and_Merit.txt, Page 1]",
         ),
     }
 )
@@ -173,6 +201,77 @@ def normalize_university(university: str) -> str:
 def get_formula(university: str) -> MeritFormula:
     """Look up the deterministic formula for a supported university."""
     return FORMULA_REGISTRY[normalize_university(university)]
+
+
+_ENGINEERING_NAME_RE = re.compile(
+    r"\bengineering\b|\b(?:civil|electrical|mechanical|mechatronics?|chemical|biomedical"
+    r"|bio-medical|aerospace|avionics|aeronautical)\b"
+)
+_OTHER_NAME_RE = re.compile(
+    r"\b(?:computer\s+(?:sciences?|games?)|computing|artificial\s+intelligence|ai|cs|bscs|bsai"
+    r"|data\s+sciences?|cyber|information\s+technology|bio\s?informatics|games?|embedded"
+    r"|business|bba|accounting|finance|financial|fintech|analytics|management|psychology"
+    r"|english|relations|media|communication|education|strategic|security|mathematics|maths?|physics|statistics|law|non-engineering)\b"
+    r"|\bit\b|\bbsit\b"
+)
+# The university's separate PEC engineering degree, next to its BS (non-PEC) degree.
+_SOFTWARE_NON_PEC_RE = re.compile(r"\bnon[\s-]?pec\b|\bbs\b|\bbsse\b|\bbachelor\s+of\s+science\b")
+_SOFTWARE_PEC_RE = re.compile(r"\bpec\b|\bbe\b|\bbse\b|\bbachelor\s+of\s+software\b")
+_DESIGN_NAME_RE = re.compile(r"\barchitecture\b|\bdesign\b|\bfine\s+arts?\b")
+
+
+def formula_options(university: str) -> tuple[MeritFormula, ...]:
+    """Every published formula of a university: one, or general plus engineering."""
+    canonical = normalize_university(university)
+    extra = ENGINEERING_FORMULAS.get(canonical)
+    return (FORMULA_REGISTRY[canonical], *((extra,) if extra else ()))
+
+
+def formula_for_programme(university: str, programme: str) -> MeritFormula | None:
+    """The published formula for ``programme``, or None when the name does not decide it.
+
+    "Software engineering" is a computing degree at FAST-NUCES. Air University has both
+    a BS (non-PEC) and a Bachelor of Software Engineering (PEC), with different weights,
+    so the plain name is ambiguous there. COMSATS architecture and design degrees use an
+    aptitude test that this module does not support.
+    """
+    return _formula_for(normalize_university(university), programme)
+
+
+def _formula_for(canonical: str, programme: str) -> MeritFormula | None:
+    """Core of ``formula_for_programme`` for an already-canonical university name."""
+    name = " ".join(programme.casefold().split()) if isinstance(programme, str) else ""
+    general = FORMULA_REGISTRY[canonical]
+    if canonical == COMSATS and _DESIGN_NAME_RE.search(name):
+        raise MeritValidationError(
+            "COMSATS uses a creative aptitude test for architecture and design programmes; "
+            "that calculation is not supported."
+        )
+    engineering = ENGINEERING_FORMULAS.get(canonical)
+    if engineering is None:
+        return general
+    if "software" in name:
+        if canonical == FAST_NUCES or _SOFTWARE_NON_PEC_RE.search(name):
+            return general
+        return engineering if _SOFTWARE_PEC_RE.search(name) else None
+    if "non-engineering" in name:
+        return general
+    if _ENGINEERING_NAME_RE.search(name):
+        return engineering
+    return general if _OTHER_NAME_RE.search(name) else None
+
+
+def weights_text(formula: MeritFormula, test_name: str | None = None) -> str:
+    """The weights in words, for example "Matric 10%, FSc 40%, NU test 50%"."""
+    parts = (("Matric", formula.matric_weight), ("FSc", formula.fsc_weight),
+             (test_name or formula.entry_test_type or "entry test", formula.entry_test_weight))
+    return ", ".join(f"{label} {float(_exact(weight) * 100):g}%" for label, weight in parts)
+
+
+def _ambiguous_formula_message(canonical: str) -> str:
+    options = "; ".join(f"{f.programmes}: {weights_text(f)}" for f in formula_options(canonical))
+    return (f"{canonical} publishes different merit formulas ({options}). "
+            "The programme is needed to choose the right one.")
 
 
 def _require_finite_number(value: object, label: str) -> float:
@@ -228,8 +327,15 @@ def _round_half_up_2dp(value: Fraction) -> float:
     return float(Fraction(cents, 100))
 
 
-def calculate_merit(university: str, profile: StudentProfile) -> float:
-    """Calculate an aggregate using the configured deterministic formula.
+def calculate_merit(
+    university: str, profile: StudentProfile, programme: str | None = None
+) -> float:
+    """Calculate an aggregate using the published deterministic formula.
+
+    ``programme`` selects the engineering or general weights where a university
+    publishes both. Without it the general formula in ``FORMULA_REGISTRY`` is used, as
+    before; callers that answer a student must pass the programme or show every option
+    from ``formula_options``. A programme name that does not decide the formula raises.
 
     Steps: resolve the university formula, check the entry-test type, check
     Part-1 handling, convert each mark to an exact validated percentage, take
@@ -243,7 +349,19 @@ def calculate_merit(university: str, profile: StudentProfile) -> float:
     """
     if not isinstance(profile, StudentProfile):
         raise MeritValidationError("profile must be a StudentProfile.")
-    return _merit_for_formula(get_formula(university), profile)
+    formula: MeritFormula | None = get_formula(university)
+    if programme is not None:
+        formula = formula_for_programme(university, programme)
+        if formula is None:
+            raise MeritValidationError(_ambiguous_formula_message(normalize_university(university)))
+    return _merit_for_formula(formula, profile)
+
+
+def merit_for_formula(formula: MeritFormula, profile: StudentProfile) -> float:
+    """Aggregate for one formula from ``formula_options``."""
+    if not isinstance(profile, StudentProfile):
+        raise MeritValidationError("profile must be a StudentProfile.")
+    return _merit_for_formula(formula, profile)
 
 
 def _merit_for_formula(formula: MeritFormula, profile: StudentProfile) -> float:
@@ -265,8 +383,9 @@ def _merit_for_formula(formula: MeritFormula, profile: StudentProfile) -> float:
     if profile.fsc_part1_only:
         if not formula.part1_supported:
             raise MeritValidationError(
-                f"FSc Part-1-only calculation is not supported for {formula.university} "
-                "in the project contract; full FSc marks are required."
+                f"FSc Part-1-only calculation is not supported for {formula.university}: "
+                "its documents do not say that Part-1 marks are used, so full FSc marks "
+                "are required."
             )
         # Conservative project-level ambiguity rule (not university policy):
         # 1100 is the schema's full-FSc default, so a Part-1 profile carrying it
@@ -476,7 +595,9 @@ def assess_programmes(
     """Assess and rank supplied candidates without inventing any data.
 
     For each candidate the aggregate is recomputed with the ``calculate_merit`` core
-    (once per canonical university per call). Incoming ``calculated_aggregate``,
+    (once per published formula per call). The programme name selects the formula where
+    a university publishes more than one; a name that does not decide it is unassessed.
+    Incoming ``calculated_aggregate``,
     ``eligibility_tier`` and ``reasoning`` are ignored. Candidates with an
     unsupported university, a missing or invalid cutoff, a missing or malformed
     citation, or student data the university's formula cannot use (missing
@@ -496,7 +617,7 @@ def assess_programmes(
 
     # Per-call caches only (no global state): the profile is fixed for the call.
     canonical_by_name: dict[str, str | None] = {}
-    merit_by_university: dict[str, float | str] = {}  # aggregate, or error text
+    merit_by_formula: dict[tuple[str, str], float | str] = {}  # aggregate, or error text
     fields = _normalized_preferences(profile.preferred_fields)
     cities = _normalized_preferences(profile.preferred_cities)
     budget = _valid_amount(profile.max_annual_budget_pkr)
@@ -526,14 +647,21 @@ def assess_programmes(
                 f"Unsupported university. Supported: {', '.join(FORMULA_REGISTRY)}."
             )
         else:
-            if canonical not in merit_by_university:
-                try:
-                    merit_by_university[canonical] = _merit_for_formula(
-                        FORMULA_REGISTRY[canonical], profile
-                    )
-                except MeritValidationError as exc:
-                    merit_by_university[canonical] = str(exc)
-            merit = merit_by_university[canonical]
+            try:
+                formula = _formula_for(canonical, candidate.program_name)
+            except MeritValidationError as exc:
+                formula, merit = None, str(exc)
+            if formula is not None:
+                key = (canonical, formula.programmes)
+                if key not in merit_by_formula:
+                    try:
+                        merit_by_formula[key] = _merit_for_formula(formula, profile)
+                    except MeritValidationError as exc:
+                        merit_by_formula[key] = str(exc)
+                merit = merit_by_formula[key]
+            elif merit is None:
+                merit = (f"{canonical} uses different merit formulas for engineering and other "
+                         "programmes, and the programme name does not show which one applies.")
             if isinstance(merit, str):
                 problems.append(merit)
 
@@ -558,8 +686,8 @@ def assess_programmes(
         reasoning = " ".join(
             part
             for part in (
-                f"Calculated aggregate {aggregate:.2f}% ({canonical} project-contract/demo "
-                f"formula) vs historical closing merit {_to_decimal(cutoff)}% "
+                f"Calculated aggregate {aggregate:.2f}% ({canonical} published merit "
+                f"weights) vs historical closing merit {_to_decimal(cutoff)}% "
                 f"{candidate.citation}: margin {margin:+} percentage points.",
                 f"{tier} is a historical comparison (threshold +/-{threshold} points, "
                 "provisional), not formal eligibility or an admission probability.",
@@ -631,6 +759,7 @@ _SUPPORTED_TESTS = "; ".join(
 _PART1_UNIVERSITIES = " and ".join(
     name for name, formula in FORMULA_REGISTRY.items() if formula.part1_supported
 )
+_PROGRAMME_UNIVERSITIES = " and ".join(ENGINEERING_FORMULAS)
 
 
 def _validate_profile_strictly(value: object) -> object:
@@ -649,6 +778,7 @@ class _CalculateMeritArgs(BaseModel):
 
     university: StrictStr
     profile: StudentProfile
+    programme: StrictStr | None = None
 
     @field_validator("profile", mode="before")
     @classmethod
@@ -687,9 +817,9 @@ _CALCULATE_MERIT_DESCRIPTION = (
     f"{_SUPPORTED_TESTS}. Required profile data: matric, FSc and entry-test obtained "
     "and total marks, as numbers. FSc Part-1-only (fsc_part1_only=true) is supported "
     f"only for {_PART1_UNIVERSITIES} and needs the actual Part-1 fsc_total "
-    f"({SCHEMA_FULL_FSC_TOTAL:g} is rejected as ambiguous). Weights are "
-    "project-contract/demo values, not verified official criteria. The aggregate "
-    "does not guarantee admission. Invalid or missing data returns an error that "
+    f"({SCHEMA_FULL_FSC_TOTAL:g} is rejected as ambiguous). Pass the programme name for "
+    f"{_PROGRAMME_UNIVERSITIES}: they publish separate weights for engineering. Weights are "
+    "the published ones and can change each cycle. The aggregate does not guarantee admission. Invalid or missing data returns an error that "
     "says what to fix."
 )
 
@@ -708,10 +838,16 @@ _RECOMMEND_PROGRAMMES_DESCRIPTION = (
 
 
 @tool(args_schema=_CalculateMeritArgs, description=_CALCULATE_MERIT_DESCRIPTION)
-def calculate_merit_tool(university: str, profile: StudentProfile) -> float:
+def calculate_merit_tool(
+    university: str, profile: StudentProfile, programme: str | None = None
+) -> float:
     """Calculate a student's merit aggregate with deterministic Python."""
     try:
-        return calculate_merit(university, profile)
+        if programme is None and len(formula_options(university)) > 1:
+            # Never choose silently between the general and the engineering weights.
+            raise MeritValidationError(
+                _ambiguous_formula_message(normalize_university(university)))
+        return calculate_merit(university, profile, programme)
     except MeritValidationError as exc:
         raise ToolException(f"Merit calculation failed: {exc} {_RETRY_HINT}") from exc
 

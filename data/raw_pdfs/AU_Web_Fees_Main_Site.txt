@@ -1,0 +1,138 @@
+Official web page snapshot: Air University main fee page
+URL: https://webdata.au.edu.pk/Pages/Admission/fees_financial.aspx
+Retrieved: 2026-12-19
+--- page text ---
+Fee Structure — Fall 2026 Intake
+Program-wise per credit hour tuition fee, 1st semester credit hours, estimated 1st semester tuition fee, and applicable allied charges at Air University.
+All Faculties / Schools Faculty of Computing & Artificial Intelligence National Cyber Security Academy (NCSA) Faculty of Engineering Faculty of Administrative Sciences (AUSOM) Institute of Avionics & Aeronautics Faculty of Social Sciences Faculty of Basic & Applied Sciences Faculty of Aerospace & Strategic Studies School of Law All Degree Levels Undergraduate / BS / BE / BBA / LLB / ADP Graduate (MS / M.Phil / MBA) Doctoral (PhD) Reset
+No programs match your current search or filter criteria.
+Faculty of Computing & Artificial Intelligence 19 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+Associate Degree Program (Computer Science) ADP | 6,600 | 18 | 118,800
+BS Computer Science BS | 9,150 | 15 | 137,250
+BS Artificial Intelligence BS | 9,150 | 17 | 155,550
+BS Bio Informatics BS | 9,150 | 15 | 137,250
+BS Computer Games Development BS | 9,150 | 15 | 137,250
+BS Data Science BS | 9,150 | 15 | 137,250
+BS Information Technology BS | 9,150 | 15 | 137,250
+BS Software Engineering (Non-PEC) BS | 9,150 | 15 | 137,250
+MS Artificial Intelligence MS | 9,700 | 10 | 97,000
+MS Computer Games Development MS | 9,700 | 11 | 106,700
+MS Computer Networks MS | 9,700 | 10 | 97,000
+MS Computer Science MS | 9,700 | 10 | 97,000
+MS Data Science MS | 9,700 | 10 | 97,000
+MS Software Engineering MS | 9,700 | 10 | 97,000
+MS Systems Security MS | 9,700 | 10 | 97,000
+PhD Artificial Intelligence PhD | 7,000 | 9 | 63,000
+PhD in Computer Science PhD | 7,000 | 9 | 63,000
+PhD in Data Science PhD | 7,000 | 9 | 63,000
+PhD in Software Engineering PhD | 7,000 | 9 | 63,000
+National Cyber Security Academy (NCSA) 9 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BS Cyber Security BS | 9,150 | 18 | 164,700
+BS Cyber Forensic & Security BS | 9,150 | 15 | 137,250
+BS Cyber Psychology BS | 8,500 | 18 | 153,000
+BS Embedded System Security BS | 9,150 | 15 | 137,250
+Associate Degree in Cyber Security ADP | 6,600 | 18 | 118,800
+MS Cryptology MS | 9,700 | 9 | 87,300
+MS Cyber Security MS | 9,700 | 10 | 97,000
+MS Digital Forensics MS | 9,700 | 10 | 97,000
+PhD Cyber Security PhD | 7,000 | 10 | 70,000
+Faculty of Engineering 16 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+Bachelor of Software Engineering (PEC) BSE | 8,600 | 18 | 154,800
+Bachelor of Computer Engineering BCE | 8,050 | 17 | 136,850
+BE Electrical Engineering (Electronics) BE | 8,050 | 17 | 136,850
+BE Electrical Engineering (Power) BE | 8,050 | 17 | 136,850
+BE Electrical Engineering (Telecom) BE | 8,050 | 17 | 136,850
+BE Electrical Engineering (Electric Vehicles) BE | 8,050 | 17 | 136,850
+BE Mechatronic Engineering BE | 8,050 | 16 | 128,800
+BE Bio-Medical Engineering BE | 8,050 | 16 | 128,800
+MS Bio-Medical Engineering MS | 8,050 | 9 | 72,450
+MS Electrical Engineering MS | 8,050 | 9 | 72,450
+MS Mechatronics Engineering MS | 8,050 | 10 | 80,500
+MS Computer Engineering MS | 8,050 | 10 | 80,500
+PhD Electrical Engineering PhD | 7,000 | 9 | 63,000
+PhD Mechatronics Engineering PhD | 7,000 | 10 | 70,000
+PhD Computer Engineering PhD | 7,000 | 10 | 70,000
+PhD in Biomedical Engineering PhD | 7,000 | 10 | 70,000
+Faculty of Administrative Sciences (AUSOM) 16 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BBA (Hons) BBA | 7,650 | 16 | 122,400
+BS Accounting & Finance BS | 6,850 | 17 | 116,450
+BS Aviation Management BS | 7,650 | 18 | 137,700
+BS Tourism And Hospitality Management BS | 7,100 | 17 | 120,700
+BS Healthcare Management BS | 7,100 | 17 | 120,700
+BS Financial Technologies BS | 7,650 | 17 | 130,050
+BS Business Analytics BS | 7,650 | 17 | 130,050
+BS Business & Information Technology BS | 7,650 | 17 | 130,050
+MBA 2-Year MBA | 8,300 | 15 | 124,500
+MS Project Management MS | 9,650 | 12 | 115,800
+MS Business Analytics MS | 9,650 | 12 | 115,800
+MS Management Sciences MS | 9,650 | 12 | 115,800
+MS Operations & Supply Chain Management MS | 9,650 | 12 | 115,800
+MS Finance MS | 9,650 | 12 | 115,800
+PhD Management Sciences PhD | 7,000 | 9 | 63,000
+PhD Project Management PhD | 7,000 | 9 | 63,000
+Institute of Avionics & Aeronautics 9 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BE Mechanical Engineering BE | 8,050 | 17 | 136,850
+MS Information Security MS | 8,600 | 10 | 86,000
+MS Avionics Engineering MS | 7,500 | 10 | 75,000
+MS Aerospace Engineering MS | 7,500 | 10 | 75,000
+MS Mechanical Engineering MS | 7,500 | 10 | 75,000
+PhD Aerospace Engineering PhD | 7,000 | 9 | 63,000
+PhD Mechanical Engineering PhD | 7,000 | 9 | 63,000
+PhD Avionics Engineering PhD | 7,000 | 10 | 70,000
+PhD Information Security PhD | 7,000 | 10 | 70,000
+Faculty of Social Sciences 15 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BS English BS | 5,900 | 15 | 88,500
+BS Psychology BS | 5,900 | 18 | 106,200
+BS Communication & Media Studies BS | 6,500 | 18 | 117,000
+Bachelor in Education B.Ed | 5,000 | 18 | 90,000
+MS/M.Phil. in Linguistics MS/M.Phil | 7,500 | 12 | 90,000
+M.Phil. in Education M.Phil | 7,500 | 12 | 90,000
+MS/MPhil. Linguistics and Literature MS/M.Phil | 7,500 | 12 | 90,000
+MS Cyber Psychology MS | 9,000 | 10 | 90,000
+MS Clinical Psychology MS | 9,700 | 12 | 116,400
+M.Phil. Literature M.Phil | 7,500 | 12 | 90,000
+M.Phil Teaching of English to Speakers of Other Languages (MSTESOL) M.Phil | 7,500 | 12 | 90,000
+MS in Counselling Psychology (MSCSLPsy) MS | 9,700 | 12 | 116,400
+PhD in Linguistics PhD | 7,000 | 12 | 84,000
+PhD Linguistics and Literature PhD | 7,000 | 12 | 84,000
+PhD Psychology PhD | 7,000 | 12 | 84,000
+Faculty of Basic & Applied Sciences 9 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BS Statistics and Data Analytical Science BS | 6,450 | 16 | 103,200
+BS Computational Mathematics with Data Analytics BS | 6,450 | 15 | 96,750
+BS Computational Physics BS | 6,000 | 18 | 108,000
+MS Mathematics MS | 9,000 | 13 | 117,000
+MS Statistics and Data Analytical Science MS | 9,000 | 13 | 117,000
+MS Applied Physics MS | 9,000 | 13 | 117,000
+PhD in Mathematics PhD | 7,000 | 10 | 70,000
+PhD in Physics PhD | 7,000 | 10 | 70,000
+PhD in Statistics & Data Analytical Sciences PhD | 7,000 | 10 | 70,000
+Faculty of Aerospace & Strategic Studies 6 Programs
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+BS International Relations BS | 7,650 | 18 | 137,700
+BS Security Studies BS | 7,100 | 17 | 120,700
+Bachelor of Science in Strategic Studies BS | 6,000 | 18 | 108,000
+MS Strategic Studies MS | 7,000 | 12 | 84,000
+MS International Relations & Security Studies MS | 7,000 | 12 | 84,000
+PhD Strategic Studies PhD | 7,000 | 9 | 63,000
+School of Law 1 Program
+Program | Tuition Fee / Cr.Hr. (Rs.) | 1st Sem Cr. Hrs.* | 1st Sem Tuition Fee (Rs.)
+**Bachelor of Laws LLB | 10,000 | 18 | 180,000
+Applicable Allied Charges
+Charge Description | Amount (Rs.) | Refund / Policy Status
+Admission Application Processing Charges (Once at the time of application submission) | 2,500 | Non-Refundable
+GAT (Gen/Sub) Fee (Once at the time of application submission; applicable to PG candidates without pre-qualified test/exemption) | 1,800 | Non-Refundable
+Admission Fee (Once at the time of Admission) | 20,000 | Non-Refundable
+Endowment Fund (Once at the time of Admission) | 5,000 | Non-Refundable
+***Miscellaneous Charges (Per Semester) | 6,000 | Refundable as per HEC Policy
+Security Deposit (Once at the time of Admission) | 10,000 | Refundable After Clearance
+Important Notes:
+* Number of credit hours for 1st semester and tuition fee may vary as per specific program roadmap.
+** Subject to NOC of Pakistan Bar Council / HEC.
+*** From 2nd semester onwards, Rs. 5,500/- per semester would be charged as Miscellaneous Charges.

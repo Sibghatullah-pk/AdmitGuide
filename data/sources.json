@@ -1,0 +1,669 @@
+{
+  "sources": [
+    {
+      "file": "NUST_Prospectus_2025.pdf",
+      "university": "NUST",
+      "title": "NUST undergraduate brochure",
+      "url": null,
+      "kind": "pdf",
+      "edition": "Updated brochure, created November 2024",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "93681db912d9a3a0537a85bb8f3909894af8f44138780baee1be78c015c61814",
+      "note": "Two-page brochure. Its original address was not recorded.",
+      "refresh": "manual"
+    },
+    {
+      "file": "NUST_Fees_2026.pdf",
+      "university": "NUST",
+      "title": "NUST fee page",
+      "url": "https://nust.edu.pk/admissions/fee-structure/undergraduate-financial-matters/",
+      "kind": "web_print",
+      "edition": "2026-27",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "f25e91a753a41b6c36c259e2733ffec5075f7807bdc8aab257f0fe258a7b9bfb",
+      "note": "",
+      "refresh": "manual"
+    },
+    {
+      "file": "FAST_Prospectus_2026.pdf",
+      "university": "FAST-NUCES",
+      "title": "FAST Prospectus 2026, computing chapter",
+      "url": "https://www.nu.edu.pk/Admissions/ProspectusUpload/Computing%20Programs.pdf",
+      "kind": "pdf",
+      "edition": "Prospectus 2026, pages 130 to 155",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "9ee9f772ab4e090e9f790273c49db798605114c764dbc220809b197a961b7eb4",
+      "note": "Only the computing chapter of the prospectus.",
+      "refresh": "manual"
+    },
+    {
+      "file": "FAST_Fees_2026.pdf",
+      "university": "FAST-NUCES",
+      "title": "FAST fee page",
+      "url": "https://www.nu.edu.pk/Admissions/FeeStructure",
+      "kind": "web_print",
+      "edition": "2026-27",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "7b3956e4b20b331bfa5a31f2a7959d324848f0ca7b3e57d4819cfa52cf7c4b62",
+      "note": "",
+      "refresh": "manual"
+    },
+    {
+      "file": "COMSATS_Prospectus_2026.pdf",
+      "university": "COMSATS",
+      "title": "COMSATS Undergraduate Prospectus 2025-26",
+      "url": "https://ww2.comsats.edu.pk/ro/Prospectus/UG_Prospectus/Undergraduate%20Prospectus-2025-26.pdf",
+      "kind": "pdf",
+      "edition": "2025-26",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "98c32fb4c3392609f83f1103c2cd5bc4a7a498de7bc2f3ab40623551814dedf8",
+      "note": "The file name says 2026; the document is the 2025-26 edition. The address comes from a search result.",
+      "refresh": "manual"
+    },
+    {
+      "file": "COMSATS_Fees_2026.pdf",
+      "university": "COMSATS",
+      "title": "COMSATS Islamabad fee page",
+      "url": "https://islamabad.comsats.edu.pk/Website/fee-structure",
+      "kind": "web_print",
+      "edition": "Fall 2026-27",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-17",
+      "sha256": "0c7ec195a13b53da59a7bbdd436c41688ed07a1def485c0d3603f2b16b81bdc7",
+      "note": "The programme names were cut off when the page was printed. Structured facts use the portal fee page instead.",
+      "refresh": "manual"
+    },
+    {
+      "file": "AU_Prospectus_2026.pdf",
+      "university": "Air University",
+      "title": "Air University bachelor programmes page",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/newpages/Bachelor_programs.aspx",
+      "kind": "web_print",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-17",
+      "sha256": "5dcd83ae97035b416e5c8b3dcc3edec686d804a0bb1008a63298c6fa116f6d89",
+      "note": "A printed web page, not a prospectus. It names no campus.",
+      "refresh": "manual"
+    },
+    {
+      "file": "AU_Fees_2026.pdf",
+      "university": "Air University",
+      "title": "Air University Karachi fee page",
+      "url": "https://khi.au.edu.pk/Pages/Admission/fees_financial.aspx",
+      "kind": "web_print",
+      "edition": "Fall 2026",
+      "campus": "Karachi",
+      "retrieved_on": "2026-12-17",
+      "sha256": "f37af17a52057b5cca5715fd1bcb6211f2bb7e88f35aab458913d8fb377d7798",
+      "note": "",
+      "refresh": "manual"
+    },
+    {
+      "file": "COMSATS_Fees_Islamabad_Portal_2026.pdf",
+      "university": "COMSATS",
+      "title": "COMSATS admission portal, Islamabad fees",
+      "url": "https://admissions.comsats.edu.pk/fee-structure",
+      "kind": "web_print",
+      "edition": "Portal fee page, December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "641b5c448fc3e97915e95a8aca581f5dea38145d1fc05fec35ebeb1a3ff41536",
+      "note": "Saved from a browser by the project owner.",
+      "refresh": "manual"
+    },
+    {
+      "file": "COMSATS_Admission_Portal_2026.pdf",
+      "university": "COMSATS",
+      "title": "COMSATS admission portal",
+      "url": "https://admissions.comsats.edu.pk/welcome",
+      "kind": "web_print",
+      "edition": "Admissions open in December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "b18d745d3757748a6718e3d5d9dd0d1abba52b04a7835b8cb65e5c948575ae66",
+      "note": "Saved from a browser by the project owner.",
+      "refresh": "manual"
+    },
+    {
+      "file": "COMSATS_Closing_Merits_Spring2025.pdf",
+      "university": "COMSATS",
+      "title": "COMSATS Islamabad closing merits, Spring 2025",
+      "url": "https://ww2.comsats.edu.pk/ciitblogs/files/Closing%20merits%20Spring%202025.pdf",
+      "kind": "pdf",
+      "edition": "Spring 2025",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "72334ad83aec51b88566582173a76d7ecc06430c85f6f57eaa5e2a5eb0aed140",
+      "note": "Downloaded by the project owner.",
+      "refresh": "manual"
+    },
+    {
+      "file": "NUST_Web_Programmes.txt",
+      "university": "NUST",
+      "title": "NUST programmes and institutions",
+      "url": "https://nust.edu.pk/admissions/undergraduates/list-of-ug-programmes-and-institutions/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "a8a5c10210a15311d6a2ab4f4fdc74f135a8a0f3a1e70a9a6bf1a3ff72faea13",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^LIST OF UG PROGRAMMES AND INSTITUTIONS$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "COMPUTING PROGRAMMES",
+        "SEECS"
+      ],
+      "fill_merged": true
+    },
+    {
+      "file": "NUST_Web_Eligibility.txt",
+      "university": "NUST",
+      "title": "NUST eligibility criteria",
+      "url": "https://nust.edu.pk/admissions/undergraduates/eligibility-criteria-for-ug-programmes/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "ef3c782cbddf804549acfa7a1f00ab930e4938c04f445df1ed6a3f0426c0ecd5",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^ELIGIBILITY CRITERIA FOR UG PROGRAMMES$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "Minimum 60%"
+      ]
+    },
+    {
+      "file": "NUST_Web_Merit.txt",
+      "university": "NUST",
+      "title": "NUST merit criteria",
+      "url": "https://nust.edu.pk/admissions/undergraduates/merit-criteria-for-admission-on-net-basis/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "b0c84ee706ef91ca3c07e048a36f612efb3bb5b04bf191ccbeadab9ec05f2457",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^MERIT GENERATION CRITERIA$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "75 %"
+      ]
+    },
+    {
+      "file": "NUST_Web_NET_Subjects.txt",
+      "university": "NUST",
+      "title": "NUST NET subjects",
+      "url": "https://nust.edu.pk/admissions/undergraduates/subjects-included-in-net-with-weightings/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "e054d62c78dbe3d228b92592fbccf535cb5d0708a6f78a4dc881a79609c0dfed",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^SUBJECTS INCLUDED IN NET WITH WEIGHTINGS$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "NET-Engineering"
+      ]
+    },
+    {
+      "file": "NUST_Web_Dates.txt",
+      "university": "NUST",
+      "title": "NUST dates to remember",
+      "url": "https://nust.edu.pk/admissions/undergraduates/dates-to-remember/",
+      "kind": "web_snapshot",
+      "edition": "NET 2027 schedule (tentative)",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "2184c1ad40d34259e6450cf515c6c8319fdcc3a34e23db595a81f79352608b00",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^DATES TO REMEMBER$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "Schedule of NUST Entry Test"
+      ]
+    },
+    {
+      "file": "NUST_Web_NET_Fee.txt",
+      "university": "NUST",
+      "title": "NUST NET application fee",
+      "url": "https://nust.edu.pk/admissions/undergraduates/ug-admission-application-processing-fee/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "c2a39fb14805e3b8ad5532a741706f064916287b4a41f5b0275b1b126c31c77e",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^NET APPLICATION PROCESSING FEE$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "Rs. 5,000"
+      ]
+    },
+    {
+      "file": "NUST_Web_Financial_Aid.txt",
+      "university": "NUST",
+      "title": "NUST need-based financial aid",
+      "url": "https://nust.edu.pk/admissions/scholarships/need-based-financial-aid/",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "72d3af6d2caebca4a90c7dbf0e5f4e98146dfd19629f19f8d64527bc818cfe85",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^NEED BASED FINANCIAL AID$",
+        "end": "^Undergraduate Programmes$"
+      },
+      "must_contain": [
+        "Need Based Financial Aid"
+      ]
+    },
+    {
+      "file": "FAST_Web_Programmes.txt",
+      "university": "FAST-NUCES",
+      "title": "FAST programmes by campus",
+      "url": "https://www.nu.edu.pk/Degree-Programs",
+      "kind": "web_snapshot",
+      "edition": "Updated 19 December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "5d72c09a08d2cf881658e68987c226f001107bd5dfb5a1fdcbfa09c581984d44",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Program Offered$",
+        "end": "^Contact$"
+      },
+      "must_contain": [
+        "Islamabad",
+        "Yes"
+      ]
+    },
+    {
+      "file": "FAST_Web_Eligibility.txt",
+      "university": "FAST-NUCES",
+      "title": "FAST eligibility criteria",
+      "url": "https://www.nu.edu.pk/Admissions/EligibilityCriteria",
+      "kind": "web_snapshot",
+      "edition": "Updated 10 August 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "03b662a17f2e93e5475e46e3ad4a229f7715a57d0dfa008fff6220051fe82b11",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Eligibility Criteria$",
+        "end": "^Contact$"
+      },
+      "must_contain": [
+        "Weightage of Admission Test marks"
+      ]
+    },
+    {
+      "file": "FAST_Web_Test_Pattern.txt",
+      "university": "FAST-NUCES",
+      "title": "FAST test pattern",
+      "url": "https://www.nu.edu.pk/Admissions/TestPattern",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "81aaa6b8f4ca71c03232f905e5ae3ebb77d2d4ee6f46e08029b1c45017b3b67b",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Test Pattern$",
+        "end": "^Contact$"
+      },
+      "must_contain": [
+        "Negative Marking"
+      ]
+    },
+    {
+      "file": "FAST_Web_Scholarships.txt",
+      "university": "FAST-NUCES",
+      "title": "FAST scholarships",
+      "url": "https://www.nu.edu.pk/Admissions/Scholarship",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "0b23be8a1be503454f854dc113ef8ca2a7051ae3b868b55466b85db3b4d926a9",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Financial Assistance/Scholarships$",
+        "end": "^Contact$"
+      },
+      "must_contain": [
+        "Merit Scholarships"
+      ]
+    },
+    {
+      "file": "FAST_Programmes_Campuses_2026.pdf",
+      "university": "FAST-NUCES",
+      "title": "FAST Prospectus 2026, programmes and campuses",
+      "url": "https://www.nu.edu.pk/Admissions/ProspectusUpload/Programs%20Offered%20and%20Campuses.pdf",
+      "kind": "pdf",
+      "edition": "Prospectus 2026, page 129",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "054d670924ca449937ffd635a227dd1930cd2a3e7569e435eb52dddf6045476a",
+      "note": "",
+      "refresh": "auto"
+    },
+    {
+      "file": "FAST_Schedule_2026.pdf",
+      "university": "FAST-NUCES",
+      "title": "FAST Prospectus 2026, schedules",
+      "url": "https://www.nu.edu.pk/Admissions/ProspectusUpload/Admission%20and%20Academic%20Schedules.pdf",
+      "kind": "pdf",
+      "edition": "Prospectus 2026, page 212",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "4b9bd5f08419e34d201812ea65b2ae7f5f5bcac72d5555274609ab80c4858dc1",
+      "note": "",
+      "refresh": "auto"
+    },
+    {
+      "file": "AU_Web_Fees_Main_Site.txt",
+      "university": "Air University",
+      "title": "Air University main fee page",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/fees_financial.aspx",
+      "kind": "web_snapshot",
+      "edition": "Fall 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "e3639fc7c927e0e5eee6e7559ec9efff4e938531e0d107752e74d09f16ce360c",
+      "note": "The page does not print a campus. It is the fee page of www.au.edu.pk, the website of the Islamabad campuses; the other campuses have their own fee pages (AU_Web_Campus_Menu.txt).",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Fee Structure . Fall",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "BS Computer Science"
+      ]
+    },
+    {
+      "file": "AU_Web_Schedule.txt",
+      "university": "Air University",
+      "title": "Air University admission schedule",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/admission_schedule.aspx",
+      "kind": "web_snapshot",
+      "edition": "Spring 2027",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "6e59e482ff9f8e34536a56841d07e4a0f7a30693439e83ba1c22581a2d7a2b76",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Admission Schedule . ",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Application Deadline"
+      ]
+    },
+    {
+      "file": "AU_Web_Test_and_Merit.txt",
+      "university": "Air University",
+      "title": "Air University test and merit criteria",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/prepare_adm_test.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "1f347b246083298bcefd550240f92e39407cf1103bec608e482fc5306112c236",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Prepare for Admission Test$",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Aggregate Merit Formulation Criteria"
+      ]
+    },
+    {
+      "file": "AU_Web_Eligibility.txt",
+      "university": "Air University",
+      "title": "Air University eligibility criteria",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/eligibility_criteria.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "d670bb84928d629b97d91f5b47052a72abfcf01829fa4e6e1aa20eec37a97180",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Bachelor Programs$",
+        "end": "^Master Programs$"
+      },
+      "must_contain": [
+        "BS Computer Sciences (BSCS)"
+      ]
+    },
+    {
+      "file": "AU_Web_FAQ.txt",
+      "university": "Air University",
+      "title": "Air University admission FAQ",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/FAQS.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "911084311d727a561c4f27d6416c4c23e92451d4ecf3a4f915d4de8fd2c56a64",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Frequently Asked Questions",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "negative marking"
+      ]
+    },
+    {
+      "file": "AU_Web_Scholarships.txt",
+      "university": "Air University",
+      "title": "Air University scholarships",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/Scholarship.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "007c5e645f898e42e615e985c50a2067dcca7df6fdd2feac97d8d71c6cae5cbd",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Scholarship",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Merit Scholarships Policy"
+      ]
+    },
+    {
+      "file": "AU_Web_Dept_Cyber_Security.txt",
+      "university": "Air University",
+      "title": "Air University Cyber Security department",
+      "url": "https://webdata.au.edu.pk/Pages/Faculties/FCAI/Departments/CYS/CYS_HOD.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "97ca68edb7c93622eda6636dc0ef43e452fcf01e60bebe310562031590600edb",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Message from Chair|^Message of the Chair|^Welcome to the Department",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Islamabad Campus",
+        "BS in Cyber Security"
+      ]
+    },
+    {
+      "file": "AU_Web_Dept_Games.txt",
+      "university": "Air University",
+      "title": "Air University Computer Games Development department",
+      "url": "https://webdata.au.edu.pk/Pages/Faculties/FCAI/Departments/CGD/CGD_HOD.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "58812b3ce6ec91ef7b40d65690b488211c31ed65b71bf08be0e2a6fdb988c31f",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Message of the Chair Department$",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Islamabad Campus"
+      ]
+    },
+    {
+      "file": "AU_Web_Dept_Computer_Science.txt",
+      "university": "Air University",
+      "title": "Air University Computer Science department",
+      "url": "https://webdata.au.edu.pk/Pages/Faculties/FCAI/Departments/CS/CS_HOD.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "003a0e4fa0cb82bdff9be500be4bc41c849e5a927f2c13d3c2eafe726a3501f1",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Message of Chair Department$",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Air University, Islamabad"
+      ]
+    },
+    {
+      "file": "AU_Web_Dept_CS_Programmes.txt",
+      "university": "Air University",
+      "title": "Air University Computer Science department programmes",
+      "url": "https://webdata.au.edu.pk/Pages/Faculties/FCAI/Departments/CS/CS_programoffers.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "69d2a1695bf07d5bfa5b09398bba689ff5951f4930cea5120b3c0d5ba790ffbc",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Bachelor Programs$",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "BSCS"
+      ]
+    },
+    {
+      "file": "AU_Web_Dept_Creative_Technologies.txt",
+      "university": "Air University",
+      "title": "Air University Creative Technologies department",
+      "url": "https://webdata.au.edu.pk/Pages/Faculties/FCAI/Departments/CT/CT_HOD.aspx",
+      "kind": "web_snapshot",
+      "edition": "Collected December 2026",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "b6d33b6cb5c08d55db1b429096b8c02394752e15ca8813d3c59680b0e9c7cce5",
+      "note": "",
+      "refresh": "auto",
+      "extract": {
+        "start": "^Message of the Chair$",
+        "end": "^About Air$"
+      },
+      "must_contain": [
+        "Air University, Islamabad"
+      ]
+    },
+    {
+      "file": "AU_Closing_Merits_Fall2026_First_List.pdf",
+      "university": "Air University",
+      "title": "Air University first merit list, Fall 2026",
+      "url": "https://www.au.edu.pk/pdf/first_list_closing_f26.pdf",
+      "kind": "pdf",
+      "edition": "Fall 2026, first merit list",
+      "campus": null,
+      "retrieved_on": "2026-12-19",
+      "sha256": "dc4ba33303ab06fc1384296ee166ccb5ab6ecbf69ab566e7e492ad985ee602e5",
+      "note": "The document does not print a campus. It is stored on www.au.edu.pk, the website of the Islamabad campuses.",
+      "refresh": "auto"
+    },
+    {
+      "file": "AU_Advert_Spring2027.txt",
+      "university": "Air University",
+      "title": "Air University admission advertisement, Spring 2027",
+      "url": "https://webdata.au.edu.pk/Pages/Admission/AU_AdmissionAdv/AdmSpring2027.jpg",
+      "kind": "transcription",
+      "edition": "Spring 2027",
+      "campus": "Islamabad",
+      "retrieved_on": "2026-12-19",
+      "sha256": "83984f312ddca5974ee395f8767e5941112ec19f02d0bf58cacf9425e60daf38",
+      "note": "The advertisement is an image (data/source_images/AU_AdmSpring2027.jpg). Its text was typed by hand.",
+      "refresh": "manual"
+    },
+    {
+      "file": "AU_Islamabad_Programmes.txt",
+      "title": "Air University Islamabad Campus programme list",
+      "url": "https://webdata.au.edu.pk/AU_Documents/Islamabad_Campus_Representatives_09062026.pdf",
+      "kind": "pdf_extract",
+      "edition": "Dated 9 June 2026 in the file name",
+      "campus": "Islamabad",
+      "sha256": "0f3fc39b48d62292440beb429390a998fd7c94e5996c5946fa0656a43c48b080",
+      "note": "Faculty, department and programme columns only. Staff names and contact details were left out.",
+      "university": "Air University",
+      "retrieved_on": "2026-12-19",
+      "refresh": "manual"
+    },
+    {
+      "file": "AU_Web_Campus_Menu.txt",
+      "title": "Air University campus websites",
+      "url": "https://www.au.edu.pk/",
+      "kind": "web_menu",
+      "edition": "Collected December 2026",
+      "campus": null,
+      "sha256": "9a48c0c444dee697d2a5ed968a2ad2fcd3d272874a04d1ec119f0bfef84789df",
+      "note": "Menu entries and their links, used to establish which campus a page belongs to.",
+      "university": "Air University",
+      "retrieved_on": "2026-12-19",
+      "refresh": "manual"
+    }
+  ]
+}

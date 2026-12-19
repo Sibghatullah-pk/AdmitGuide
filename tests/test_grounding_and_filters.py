@@ -6,6 +6,7 @@ and fee expectations come from the verified catalog and the PDFs in data/raw_pdf
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,6 +102,8 @@ MISS = RetrievalResult(found=False, answer_context=FALLBACK, citations=[])
 
 # --- 1. Relevant passages are not an answer ----------------------------------------
 
+
+@pytest.mark.usefixtures("documents_only")
 @pytest.mark.parametrize("question", [
     "What is the FAST tuition fee per semester?",        # the page states per credit hour
     "What is the FAST hostel fee?",                      # another fee type
@@ -190,11 +193,12 @@ def test_act_sat_question_is_not_answered_with_the_net_rule():
     assert answer is None or "Minimum 60%" not in answer.markdown
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 @pytest.mark.parametrize("question, expected, unwanted", [
-    ("What are the FAST-NUCES eligibility criteria?", "50% minimum marks", "MS "),
+    ("What are the FAST-NUCES eligibility criteria?", "60% minimum marks", "MS "),
     ("What are the Air University eligibility criteria for BS Computer Science?",
-     "At least 50% marks in Intermediate (HSSC) examination with Mathematics", "BSIT"),
+     "at least 50% marks and having studied Mathematics", "BSIT"),
     ("How long is the NUST NET result valid?", "remains valid for current admission cycle",
      "Minimum 60%"),
 ])
@@ -217,6 +221,7 @@ def test_routing_alone_is_not_reported_as_an_llm_answer(monkeypatch):
     assert not details.llm_answered
 
 
+@pytest.mark.usefixtures("documents_only")
 def test_query_rewrite_is_reported_separately_from_the_answer(monkeypatch):
     llm = _FakeLLM(rewrite="FAST tuition fee credit hour")
     _install(monkeypatch, MISS, _found(FAST_FEE_TEXT, FAST_FEES), llm=llm)
@@ -321,19 +326,24 @@ def _live(monkeypatch, mode: str, message: str):
 
 def _assert_text_matches_cards(reply: str, cards) -> None:
     for position, card in enumerate(cards[:agent.MAX_LISTED_OPTIONS], start=1):
-        assert f"{position}. {card.university}, {card.programme} ({card.campus})" in reply
+        name = card.university.replace(" (AU)", "")
+        assert f"{position}. {name}, {card.programme} ({card.campus})" in reply
+
+
+ISLAMABAD = {(name, "Islamabad") for name in (
+    "NUST", "FAST-NUCES", "COMSATS", "Air University (AU)")}
 
 
 @pytest.mark.parametrize("mode", ["offline", "live"])
 @pytest.mark.parametrize("message, expected", [
-    ("Recommend programmes in Islamabad for me", {("NUST", "Islamabad"), ("COMSATS", "Islamabad")}),
-    ("Recommend programmes in Karachi for me", {("Air University (AU)", "Karachi")}),
-    ("Recommend programmes in Lahore for me", {("COMSATS", "Lahore")}),
+    ("Recommend programmes in Islamabad for me", ISLAMABAD),
+    ("Recommend programmes in Karachi for me",
+     {("Air University (AU)", "Karachi"), ("FAST-NUCES", "Karachi"), ("NUST", "Karachi")}),
+    ("Recommend programmes in Lahore for me", {("COMSATS", "Lahore"), ("FAST-NUCES", "Lahore")}),
     ("Recommend computer science programmes at NUST in Islamabad", {("NUST", "Islamabad")}),
-    ("Recommend programmes outside Karachi and not at FAST",
-     {("NUST", "Islamabad"), ("COMSATS", "Islamabad")}),
-    ("Recommend programmes in Islamabad based on my agreegate",
-     {("NUST", "Islamabad"), ("COMSATS", "Islamabad")}),
+    ("Recommend computer science programmes outside Karachi and not at FAST",
+     ISLAMABAD - {("FAST-NUCES", "Islamabad")}),
+    ("Recommend programmes in Islamabad based on my agreegate", ISLAMABAD),
 ])
 def test_filters_apply_to_text_and_cards_in_both_modes(monkeypatch, mode, message, expected):
     response, details = _turn(_live(monkeypatch, mode, message), _profile("NET", 150, 200))
@@ -366,17 +376,18 @@ def test_field_university_and_campus_are_combined(monkeypatch, mode):
 
 @pytest.mark.parametrize("mode", ["offline", "live"])
 @pytest.mark.parametrize("message", [
-    "Recommend Air University programmes in Islamabad",
-    "Recommend programmes in Quetta",
-    "Recommend BBA programmes in Islamabad",
-    "Recommend mechanical engineering programmes in Islamabad",
+    "Recommend FAST programmes in Quetta",
+    "Recommend cyber security programmes in Quetta",
+    "Recommend COMSATS cyber security programmes in Attock",
+    "Recommend Air University programmes in Lahore",
 ])
-def test_no_verified_match_explains_the_catalog_limit(monkeypatch, mode, message):
+def test_no_verified_match_is_short_and_lists_no_catalogue(monkeypatch, mode, message):
     response, details = _turn(_live(monkeypatch, mode, message))
     assert details.programme_cards == ()
     assert response.citations == []
-    assert response.reply_markdown.startswith("No programme in the verified catalog matches")
-    assert "This is a limit of the collected documents" in response.reply_markdown
+    assert response.reply_markdown.startswith("I found no verified match for")
+    assert "does not prove that the university has no such programme" in response.reply_markdown
+    assert len(response.reply_markdown) < 450
 
 
 @pytest.mark.parametrize("mode", ["offline", "live"])
@@ -386,11 +397,13 @@ def test_preferred_city_is_first_and_alternatives_are_labelled(monkeypatch, mode
     response, details = _turn(_live(monkeypatch, mode, "Recommend programmes"), thread=thread)
     notes = [card.location_note for card in details.programme_cards]
     preferred = [n for n in notes if n == "Preferred city: Islamabad"]
-    assert len(preferred) == 3 and notes[:3] == preferred
-    assert all(note.startswith("Alternative: ") for note in notes[3:]) and len(notes) > 3
+    assert len(preferred) > 40 and notes[:len(preferred)] == preferred
+    assert all(note.startswith("Alternative: ") for note in notes[len(preferred):])
     assert "Alternative: Karachi, outside your preferred city" in notes
-    assert "[Preferred city: Islamabad]" in response.reply_markdown
-    assert "[Alternative: " in response.reply_markdown
+    assert "with Islamabad first" in response.reply_markdown
+    few, _details = _turn(
+        "Recommend NUST computer science programmes", _profile(preferred_cities=["Quetta"]))
+    assert "1. NUST, BS Computer Science (NBC, Quetta)" in few.reply_markdown
     _assert_text_matches_cards(response.reply_markdown, details.programme_cards)
 
 
@@ -400,28 +413,46 @@ def test_explicit_city_overrides_a_saved_preference():
     assert {c.campus.rsplit(", ", 1)[-1] for c in details.programme_cards} == {"Islamabad"}
 
 
-def test_campus_not_stated_is_left_out_with_a_note():
-    response, details = _turn("Recommend programmes in Islamabad")
-    assert all(card.university != "FAST-NUCES" for card in details.programme_cards)
-    assert ("4 matching FAST-NUCES programmes are left out because the cited source does not "
-            "state the campus.") in response.reply_markdown
+@pytest.fixture
+def unplaced(monkeypatch):
+    """The real catalogue plus one programme whose source names no campus (none is left in it)."""
+    real = catalog.verified_catalog()
+    assert all(entry.campuses for entry in real)
+    entry = next(e for e in real if e.program_name == "BE Biomedical Engineering")
+    entry = dataclasses.replace(entry, campus=catalog.CAMPUS_NOT_STATED, campuses=(),
+                                campus_labels=(), campus_evidence=None)
+    rest = tuple(e for e in real if e.program_name != entry.program_name)
+    monkeypatch.setattr(agent, "verified_catalog", lambda: (*rest, entry))
+
+
+def test_campus_not_stated_is_left_out_with_a_note(unplaced):
+    response, details = _turn("Recommend engineering programmes at Air University in Islamabad")
+    assert details.programme_cards
+    assert all("Islamabad" in card.campus for card in details.programme_cards)
+    assert "Biomedical" not in response.reply_markdown
+    assert ("1 matching Air University programme is left out because the source does not state the "
+            "campus.") in response.reply_markdown
 
 
 def test_campuses_come_from_the_cited_excerpt_and_fees_stay_with_their_campus():
-    for entry in catalog.verified_catalog():
+    entries = catalog.verified_catalog()
+    for entry in entries:
         for city in entry.campuses:
             assert city in entry.campus_evidence.text
         for fee in entry.fees:
             if "[AU_Fees_2026.pdf" in fee.excerpt.citation:
-                assert entry.campuses == () and entry.campus == "Karachi"
+                assert fee.campus == "Karachi" and "Karachi" in entry.campuses
+            if "[COMSATS_" in fee.excerpt.citation:
+                assert fee.campus == "Islamabad"
+    comsats = next(e for e in entries if e.university == "COMSATS")
     invented = catalog.CatalogEntry(
         university="COMSATS", program_name="X", campus="Quetta", fields=(),
-        programme=catalog.CATALOG[6].programme,
-        campus_evidence=catalog.CATALOG[6].campus_evidence, campuses=("Quetta",))
+        programme=comsats.programme,
+        campus_evidence=comsats.campus_evidence, campuses=("Quetta",))
     assert any("campus Quetta is not written" in p for p in catalog.entry_problems(invented))
-    _response, details = _turn("Recommend programmes in Lahore")
-    assert [card.fees for card in details.programme_cards] == [
-        ("Not found in the documents for this programme.",)]
+    _response, details = _turn("Recommend COMSATS programmes in Lahore")
+    assert details.programme_cards and all(card.fees == (
+        "Not found in the documents for this programme.",) for card in details.programme_cards)
 
 
 def test_ui_shows_only_the_requested_campus_and_the_answer_path():
@@ -430,10 +461,9 @@ def test_ui_shows_only_the_requested_campus_and_the_answer_path():
     at.chat_input[0].set_value("Recommend programmes in Islamabad").run()
     assert not at.exception
     chat = "\n".join(md.value for message in at.chat_message for md in message.markdown)
-    assert "Filters from your message: campus Islamabad." in chat
+    assert "matching programmes in Islamabad. Here are 6 of them:" in chat
     assert "SEECS" in chat and "Karachi" not in chat
-    assert "Final answer: verified programme catalog (deterministic)" in chat
-    assert "No LLM call this turn" in chat
+    assert "Final answer" not in chat and "LLM" not in chat  # diagnostics need debug mode
 
 
 # --- 6. Phase I6.1: places and subjects the filters do not know --------------------------
@@ -447,16 +477,15 @@ def test_ui_shows_only_the_requested_campus_and_the_answer_path():
     ("Recommend programmes outside Murree", "Murree"),
     ("Recommend computer science programmes in Murree", "Murree"),
     ("Recommend programmes. Only in Murree please.", "Murree"),
-    ("Recommend programmes in Robotics", "Robotics"),  # a subject, not called a city
+    ("Recommend programmes in Astrology", "Astrology"),  # a subject, not called a city
 ])
 def test_unknown_explicit_term_is_explained_and_lists_nothing(monkeypatch, mode, message, term):
     response, details = _turn(_live(monkeypatch, mode, message))
     assert details.programme_cards == () and response.citations == []
     assert f'I could not match "{term}" to a campus city or programme field' in (
         response.reply_markdown)
-    assert "If it is a city, no collected document confirms a campus there." in (
-        response.reply_markdown)
-    assert "Please name one of these cities, or a programme field." in response.reply_markdown
+    assert "Campus cities I have: Islamabad" in response.reply_markdown
+    assert "Please name one of these, or a programme field." in response.reply_markdown
 
 
 def test_unknown_city_next_to_a_known_one_is_noted_not_dropped():
@@ -490,7 +519,7 @@ def test_programme_names_and_ordinary_phrases_are_not_unknown_places(message):
 def test_unknown_preferred_city_does_not_stop_the_list():
     # A wish only orders the options, as before.
     _response, details = _turn("I prefer Murree. Recommend programmes")
-    assert len(details.programme_cards) == 11
+    assert len(details.programme_cards) == len(catalog.verified_catalog())
 
 
 @pytest.mark.parametrize("mode", ["offline", "live"])
@@ -498,18 +527,19 @@ def test_unknown_preferred_city_does_not_stop_the_list():
     ("Recommend programmes outside Islamabad", "Islamabad"),
     ("Recommend programmes but not in Karachi", "Karachi"),
 ])
-def test_excluded_city_also_leaves_out_unknown_campuses(monkeypatch, mode, message, excluded):
+def test_excluded_city_also_leaves_out_unknown_campuses(monkeypatch, unplaced, mode, message, excluded):
     response, details = _turn(_live(monkeypatch, mode, message))
     assert details.programme_cards
     for card in details.programme_cards:
         assert card.campus != catalog.CAMPUS_NOT_STATED
         assert card.campus.rsplit(", ", 1)[-1] != excluded
-    assert "4 matching FAST-NUCES programmes are left out" in response.reply_markdown
+    assert "programme is left out because the source does not state the campus" in (
+        response.reply_markdown)
     _assert_text_matches_cards(response.reply_markdown, details.programme_cards)
 
 
-def test_only_unknown_campuses_outside_a_city_gives_no_cards():
-    response, details = _turn("Recommend FAST programmes outside Lahore")
+def test_only_unknown_campuses_outside_a_city_gives_no_cards(unplaced):
+    response, details = _turn("Recommend Air University biomedical engineering programmes outside Lahore")
     assert details.programme_cards == ()
     assert "does not state the campus" in response.reply_markdown
 
@@ -529,6 +559,7 @@ def test_nust_fee_columns_are_read_from_the_printed_page():
     assert printed_columns(NUST_FEES, NUST_TITLE, "Tuition Fee (per semester) 302,950 216,750") == []
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 @pytest.mark.parametrize("question, group, amount, other", [
     ("What is the NUST BS Computer Science tuition fee?", COMPUTING, "216,750", "302,950"),
@@ -543,6 +574,7 @@ def test_nust_programme_fee_shows_only_its_own_group(question, group, amount, ot
     assert response.citations == [NUST_FEES]
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 def test_general_nust_fee_labels_each_amount_with_its_group():
     response, _details = _turn("What is the NUST tuition fee per semester?")
@@ -552,6 +584,7 @@ def test_general_nust_fee_labels_each_amount_with_its_group():
     assert BUSINESS in lines[1] and "302,950" in lines[1] and "216,750" not in lines[1]
 
 
+@pytest.mark.usefixtures("documents_only")
 @needs_index
 def test_international_question_never_gets_the_national_fee():
     response, _details = _turn(
@@ -570,13 +603,16 @@ def test_amounts_without_a_readable_column_or_label_are_not_quoted():
     assert direct_answer("What is the NUST admission processing fee?", unlabelled) is None
 
 
-def test_nust_catalog_fee_evidence_holds_only_the_computing_amount():
+def test_nust_catalog_fee_evidence_holds_only_its_own_amount():
+    amounts = {"computing": 216_750, "engineering": 216_750, "sciences": 216_750,
+               "business": 302_950, "social": 302_950}
     entries = [e for e in catalog.verified_catalog() if e.university == "NUST"]
-    assert len(entries) == 2
+    assert len(entries) > 30
     for entry in entries:
-        assert [fee.amount_pkr for fee in entry.fees] == [216_750]
-        assert COMPUTING in entry.fees[0].excerpt.text
-        assert "302,950" not in entry.fees[0].excerpt.text
+        (fee,) = entry.fees
+        assert fee.amount_pkr == amounts[entry.group]
+        other = {216_750: "302,950", 302_950: "216,750"}[fee.amount_pkr]
+        assert other not in fee.excerpt.text
 
 
 def test_comsats_campus_cell_is_printed_under_bs_cs():

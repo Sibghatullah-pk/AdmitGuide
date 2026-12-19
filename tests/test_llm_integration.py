@@ -40,6 +40,10 @@ SAVED = StudentProfile(
     entry_test_type="NET", entry_test_obtained=120, entry_test_total=200,
 )
 
+# These tests are about retrieval and the model summary, which run when no verified
+# fact answers the question.
+pytestmark = pytest.mark.usefixtures("documents_only")
+
 
 @pytest.fixture
 def retrieval(monkeypatch):
@@ -309,7 +313,7 @@ def test_sensitive_question_is_quoted_and_never_paraphrased(monkeypatch, retriev
     model = _FakeLLM(f"NUST tuition is PKR 171,350 per semester. {FEES}")
     monkeypatch.setattr(agent, "LLM", model)
     response = _ask("What is the NUST tuition fee?")
-    assert response.reply_markdown.startswith("Exact wording from the prospectus")
+    assert response.reply_markdown.startswith("The official documents say:")
     assert FEE_QUOTE in response.reply_markdown
     assert "NUST tuition is" not in response.reply_markdown
     assert response.citations == [FEES]

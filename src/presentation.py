@@ -1,9 +1,9 @@
-"""UI presentation model for programme options (phase I5).
+"""UI presentation model for programme options (phases I5 and I8).
 
 ``ProgrammeCard`` is a display adapter. It does not change the shared schema:
 ranked options come from ``ProgramRecommendation`` objects, and unassessed
 options (no cited historical closing merit) are shown with the assessment
-"Unassessed" instead of an invented tier. Cards are stored in agent state as
+"Not compared" instead of an invented tier. Cards are stored in agent state as
 plain dictionaries.
 """
 
@@ -14,11 +14,12 @@ from typing import Any, Optional, Sequence
 
 from src.catalog import CatalogEntry, campus_city
 from src.schemas import ProgramRecommendation, StudentProfile
+from src.answers import eligibility_summary
 from src.tools import MeritValidationError, calculate_merit, get_formula
 
-UNASSESSED = "Unassessed"
+UNASSESSED = "Not compared"
 NO_CUTOFF_REASON = (
-    "No historical closing merit is published in the available documents, so no "
+    "The documents publish no final closing merit for this programme and campus, so no "
     "chance tier is given."
 )
 _TEST_NAMES = {"NET": "NET", "NU": "NU test", "NTS_NAT": "NTS-NAT", "AU_CBT": "AU CBT"}
@@ -36,7 +37,7 @@ class ProgrammeCard:
     university: str
     programme: str
     campus: str
-    assessment: str  # "Unassessed", "High Chance", "Borderline" or "Reach"
+    assessment: str  # "Not compared", "High Chance", "Borderline" or "Reach"
     assessment_reason: str
     aggregate: str  # "78.75%" or "Not calculated"
     aggregate_note: str
@@ -50,6 +51,7 @@ class ProgrammeCard:
     notes: tuple[str, ...] = ()
     location_note: str = ""  # set only when a preferred city is known
     synthetic: bool = False
+    eligibility: str = ""  # published minimum, and whether the saved marks meet it
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -68,18 +70,23 @@ def test_status(university: str, profile: StudentProfile) -> tuple[str, Optional
     """Whether the saved entry test is the one this university's merit formula uses."""
     required = get_formula(university).entry_test_type
     needed = _TEST_NAMES.get(required, required)
+    article = "an" if needed.startswith("A") else "a"
     saved = profile.entry_test_type
     if saved is None or profile.entry_test_obtained is None:
-        return f"Needs a {needed} score; no entry-test score is saved.", None
+        return f"Needs {article} {needed} score.", None
     if saved != required:
-        return (f"Needs a {needed} score; your saved test is {_TEST_NAMES.get(saved, saved)}. "
+        return (f"Needs {article} {needed} score; your saved test is {_TEST_NAMES.get(saved, saved)}. "
                 "Scores are never reused across tests.", False)
     return f"Compatible: your {needed} score is used.", True
 
 
-def aggregate_status(university: str, profile: StudentProfile) -> tuple[str, str]:
+def aggregate_status(
+    university: str, profile: StudentProfile, programme: Optional[str] = None
+) -> tuple[str, str]:
+    """(aggregate, note) with the formula published for ``programme``."""
     try:
-        return f"{calculate_merit(university, profile):.2f}%", "Project merit formula (not official)."
+        return (f"{calculate_merit(university, profile, programme):.2f}%",
+                "Published merit weights.")
     except MeritValidationError as error:
         return "Not calculated", str(error)
 
@@ -120,6 +127,11 @@ def location_note(entry: CatalogEntry, preferred_cities: Sequence[str]) -> str:
     return f"Alternative: {city}, outside your preferred city"
 
 
+def not_compared_reason(entry: CatalogEntry) -> str:
+    """Why an entry has no chance tier."""
+    return entry.listed_merits[0].note if entry.listed_merits else NO_CUTOFF_REASON
+
+
 def card_from_entry(
     entry: CatalogEntry,
     profile: StudentProfile,
@@ -127,16 +139,22 @@ def card_from_entry(
     reason: str = NO_CUTOFF_REASON,
 ) -> ProgrammeCard:
     """A card for one verified catalog entry; ``ranked`` when it was assessed."""
-    aggregate, note = aggregate_status(entry.university, profile)
+    aggregate, note = aggregate_status(entry.university, profile, entry.program_name)
     compatibility, compatible = test_status(entry.university, profile)
     evidence = tuple(EvidenceLine(e.label, e.text, e.citation) for e in entry.excerpts())
     citations = tuple(dict.fromkeys(e.citation for e in entry.excerpts()))
     if ranked is not None:
         assessment = ranked.eligibility_tier
         assessment_reason = ranked.reasoning
-        merit = f"{ranked.historical_closing_merit:g}% {ranked.citation}"
+        label = f" ({entry.closing_merit.label})" if entry.closing_merit else ""
+        merit = f"{ranked.historical_closing_merit:g}%{label} {ranked.citation}"
     else:
-        assessment, assessment_reason, merit = UNASSESSED, reason, None
+        assessment, assessment_reason = UNASSESSED, reason
+        # A published figure is shown as information even when it cannot be compared.
+        known = [entry.closing_merit] if entry.closing_merit else list(entry.listed_merits)
+        merit = "; ".join(
+            f"{m.text or f'{m.value:g}%'} ({m.label})"
+            for m in known) or None
     return ProgrammeCard(
         university=entry.university,
         programme=entry.program_name,
@@ -153,6 +171,7 @@ def card_from_entry(
         citations=citations,
         evidence=evidence,
         notes=entry.notes,
+        eligibility=eligibility_summary(entry.university, entry.group, profile),
         location_note=location_note(entry, profile.preferred_cities),
     )
 
@@ -176,7 +195,7 @@ def card_from_recommendation(
         assessment=rec.eligibility_tier,
         assessment_reason=rec.reasoning,
         aggregate=f"{rec.calculated_aggregate:.2f}%",
-        aggregate_note="Project merit formula (not official).",
+        aggregate_note="Published merit weights.",
         test_compatibility="Compatible: the aggregate was calculated with this university's test.",
         test_compatible=True,
         fees=fee,
