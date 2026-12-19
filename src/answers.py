@@ -27,6 +27,7 @@ from src.request_filters import (
 )
 from src.schemas import StudentProfile
 from src.sources import DOCUMENT_DIR, read_snapshot, source_line
+from src.tools import SCHEMA_FULL_FSC_TOTAL
 
 TEST_NAMES = {"NET": "NET", "NU": "admission test", "NTS_NAT": "NTS test", "AU_CBT": "entry test (CBT)"}
 SHORT_NAMES = {"FAST-NUCES": "FAST"}
@@ -171,6 +172,12 @@ def _topics(text: str) -> tuple[str, ...]:
     if not found and is_formula_question(text):
         found = ["formula"]
     found = list(dict.fromkeys(found))
+    # "65% in FSc Part-I" is the student's mark, so the minimum answers it, not the rule on
+    # Part-I results. "My FSc is 65%" with no other topic asks the same.
+    if "part1" in found and _PERCENT_RE.search(text):
+        found = list(dict.fromkeys("eligibility" if t == "part1" else t for t in found))
+    if not found and states_percentages(text):
+        found = ["eligibility"]
     if not found and re.search(r"(?i)\babout\b|\binfo\w*|\bdetails?\b", text) and mentioned_fields(text):
         found = ["programmes", "eligibility", "fee"]  # "Tell me about BS Cyber Security at AU"
     # "eligibility for BS programmes" is one question, not two.
@@ -568,20 +575,20 @@ def _minimum(fact: Fact) -> str:
 
 @dataclass(frozen=True)
 class _Marks:
-    """Percentages from the message, completed with the saved marks."""
+    """Percentages from a message; ``_marks`` completes them with the saved marks."""
 
     matric: Optional[float] = None
     fsc: Optional[float] = None
     tests: tuple[float, ...] = ()  # entry-test percentages, never used as school marks
     unlabelled: tuple[float, ...] = ()
     invalid: tuple[tuple[float, str], ...] = ()  # outside 0 to 100, with its label
-    stated: bool = False  # the message itself gives a percentage
+    part1: bool = False  # the FSc percentage is an FSc Part-I result
 
 
 _MARK_LABELS = (
     ("Matric", r"matric\w*|ssc|o[\s-]?levels?"),
     ("test", r"net|nat|nts|cbt|sat|nu\s+test|(?:entry|entrance|admission)\s*-?\s*test|test"),
-    ("FSc", r"f\.?\s?sc|hssc|inter(?:mediate)?|ics|a[\s-]?levels?|fa|part\W?(?:1|2|i{1,2})"),
+    ("FSc", r"f\.?\s?sc|hssc|inter(?:mediate)?|ics|a[\s-]?levels?|fa|part\W{0,3}(?:1|2|i{1,2}|one|two)"),
 )
 _LABEL_AFTER_RE = re.compile(
     r"\s*(?:(?:marks?|score|percentage)\s+)?(?:(?:in|of|on|for|from|at)\s+)?(?:(?:my|the|an?)\s+)?(?:"
@@ -589,6 +596,8 @@ _LABEL_AFTER_RE = re.compile(
     + "|".join(f"(?P<{name}>{words})" for name, words in _MARK_LABELS) + r")\b", re.IGNORECASE)
 _LABEL_RE = re.compile(
     r"\b(?:" + "|".join(f"(?P<{name}>{words})" for name, words in _MARK_LABELS) + r")\b", re.IGNORECASE)
+
+_PART1_RE = re.compile(r"\W*part\W{0,3}(?:1|i|one)\b", re.IGNORECASE)
 
 
 def _profile_marks(profile: StudentProfile) -> tuple[Optional[float], Optional[float]]:
@@ -598,11 +607,13 @@ def _profile_marks(profile: StudentProfile) -> tuple[Optional[float], Optional[f
             return None
         return obtained / total * 100
 
+    # As in the merit tool, a Part-I result out of 1100 may only carry the default total.
+    unclear = profile.fsc_part1_only and profile.fsc_total == SCHEMA_FULL_FSC_TOTAL
     return (percent(profile.matric_obtained, profile.matric_total),
-            percent(profile.fsc_obtained, profile.fsc_total))
+            None if unclear else percent(profile.fsc_obtained, profile.fsc_total))
 
 
-def _marks(q: _Question) -> _Marks:
+def _stated_marks(text: str) -> _Marks:
     """Percentages in "Can I apply with 70% in FSc and 65% in Matric?", each with its label.
 
     "70% in FSc" and "70% FSc" take the label after the number, "FSc 70%" and "my FSc is
@@ -610,28 +621,79 @@ def _marks(q: _Question) -> _Marks:
     """
     found: dict[str, list[float]] = {"Matric": [], "FSc": [], "test": [], "": []}
     invalid: list[tuple[float, str]] = []
-    start = 0
-    for match in _PERCENT_RE.finditer(q.text):
-        after = _LABEL_AFTER_RE.match(q.text, match.end())
-        before = list(_LABEL_RE.finditer(q.text, start, match.start()))
+    start, part1 = 0, False
+    for match in _PERCENT_RE.finditer(text):
+        after = _LABEL_AFTER_RE.match(text, match.end())
+        before = list(_LABEL_RE.finditer(text, start, match.start()))
         if after and before and not re.match(r"(?i)\s*(?:\w+\s+)?(?:in|of|on|for|from|at)\b", after.group()) and (
                 re.fullmatch(r"(?i)[\s:=]*(?:(?:is|was|marks?|score|percentage)[\s:=]*)*",
-                             q.text[before[-1].end():match.start()])):
+                             text[before[-1].end():match.start()])):
             after = None  # "FSc 70% matric 45%": the next word belongs to the next number
         label = after or (before[-1] if before else None)
         name = (label.lastgroup or "") if label else ""
         start = after.end() if after else match.end()
+        if name == "FSc":
+            # "65% in FSc Part 1", "75% in Part-I" or "my FSc Part-I percentage is 75%".
+            following = _PART1_RE.match(text, label.end())
+            part1 = bool(following or _PART1_RE.match(text, label.start("FSc")))
+            if after and following:
+                start = following.end()
         value = float(re.sub(r"[\s+]", "", match.group(1)).replace("\u2212", "-").replace("\u2013", "-"))
         if 0 <= value <= 100:
             found[name].append(value)
         else:
             invalid.append((value, name))
+    return _Marks(found["Matric"][-1] if found["Matric"] else None,
+                  found["FSc"][-1] if found["FSc"] else None,
+                  tuple(found["test"]), tuple(found[""]), tuple(invalid), part1)
+
+
+def _marks(q: _Question) -> _Marks:
+    """The percentages in the message; a mark it does not give comes from the saved marks."""
+    stated = _stated_marks(q.text)
     matric, fsc = _profile_marks(q.profile)
-    return _Marks(
-        found["Matric"][-1] if found["Matric"] else matric,
-        found["FSc"][-1] if found["FSc"] else fsc,
-        tuple(found["test"]), tuple(found[""]), tuple(invalid),
-        bool(invalid or any(found.values())))
+    if stated.fsc is None and fsc is not None:
+        stated = replace(stated, fsc=fsc, part1=q.profile.fsc_part1_only)
+    return replace(stated, matric=matric) if stated.matric is None else stated
+
+
+def states_percentages(text: str, saved: Sequence[str] = ()) -> bool:
+    """True when the text gives a Matric or FSc percentage ("65% in FSc Part 1").
+
+    ``saved`` names profile fields taken from the same text: in "480/550 (87%)" the
+    percentage adds nothing to the saved marks.
+    """
+    marks = _stated_marks(text)
+    return (marks.matric is not None and "matric_obtained" not in saved) or (
+        marks.fsc is not None and "fsc_obtained" not in saved) or any(
+        label in ("Matric", "FSc") for _value, label in marks.invalid)
+
+
+def describe_percentages(text: str) -> str:
+    """"65% in FSc Part-I and 70% in Matric", or "" when the text gives neither."""
+    marks = _stated_marks(text)
+    return _join(f"{_percent(value)} in {name}" for value, name in (
+        (marks.fsc, _fsc_name(marks)), (marks.matric, "Matric")) if value is not None)
+
+
+def invalid_percentage(text: str) -> str:
+    """Why a stated percentage cannot be right, or ""."""
+    invalid = _stated_marks(text).invalid
+    if not invalid:
+        return ""
+    value, label = invalid[0]
+    kind = {"": "", "test": "entry-test "}.get(label, f"{label} ")
+    return (f"{_percent(value)} is not a valid {kind}percentage. Please send a value from 0% to "
+            "100%, or your marks with the total, for example 800/1100.")
+
+
+def gives_part1_percentage(text: str) -> bool:
+    """True when the text states an FSc Part-I result as a percentage."""
+    return _stated_marks(text).part1
+
+
+def _fsc_name(marks: _Marks) -> str:
+    return "FSc Part-I" if marks.part1 else "FSc"
 
 
 def _personal_eligibility(university: str, q: _Question, facts: Sequence[Fact]) -> Optional[str]:
@@ -642,10 +704,7 @@ def _personal_eligibility(university: str, q: _Question, facts: Sequence[Fact]) 
     """
     marks, name = _marks(q), _name(university)
     if marks.invalid:
-        value, label = marks.invalid[0]
-        kind = {"": "", "test": "entry-test "}.get(label, f"{label} ")
-        return (f"{_percent(value)} is not a valid {kind}percentage. Please send a value from 0% to "
-                "100%, or your marks with the total, for example 800/1100.")
+        return invalid_percentage(q.text)
     if marks.unlabelled:
         return (f"Is {_percent(marks.unlabelled[0])} your FSc, Matric or entry-test percentage? "
                 f"{name} sets its minimum on {_asked_marks(facts)}.")
@@ -674,7 +733,8 @@ def _personal_eligibility(university: str, q: _Question, facts: Sequence[Fact]) 
     values = {"FSc": fsc, "Matric": matric}
     if not any(f.values.get("ssc_min") for f in facts):
         values["Matric"] = None  # this university publishes no Matric minimum
-    have = [f"{_percent(v)} in {k}" for k, v in values.items() if v is not None]
+    shown = {"FSc": _fsc_name(marks), "Matric": "Matric"}
+    have = [f"{_percent(v)} in {shown[k]}" for k, v in values.items() if v is not None]
 
     sentences = []
     if met:
@@ -689,7 +749,7 @@ def _personal_eligibility(university: str, q: _Question, facts: Sequence[Fact]) 
                 "but you also need" if have else f"For {groups}, {name} asks for")
         sentences.append(f"{lead} at least {levels} in {need}{depends}. What is your {need} percentage?")
     if missed:
-        below = _join(f"{_percent(values[k])} in {k}" for k in low)
+        below = _join(f"{_percent(values[k])} in {shown[k]}" for k in low)
         rules = "; ".join(_rules(missed))
         sentences.append(
             f"It is below the minimum for {rules}." if met and len(have) == 1 else
@@ -698,8 +758,11 @@ def _personal_eligibility(university: str, q: _Question, facts: Sequence[Fact]) 
         sentences.append(f"You also need {met[0].values['subjects']}." if len(met) == 1
                          else "The required FSc subjects depend on the programme.")
         sentences.append("Meeting the minimum lets you apply; seats are then given on merit.")
-    if q.profile.fsc_part1_only and fsc is not None and fsc == _profile_marks(q.profile)[1]:
+    if marks.part1:
         sentences.append("This uses your FSc Part-I marks; your final FSc result must meet the minimum too.")
+        if not any(f.values["part1"] for f in find_facts("merit_formula", university)):
+            sentences.append(f"{name}'s documents do not say that Part-I marks are accepted, so confirm "
+                             "that with the admissions office.")
     if test_note:
         sentences.insert(0, test_note)
     return " ".join(sentences)
@@ -727,7 +790,8 @@ def _eligibility_part(university: str, q: _Question) -> Optional[_Part]:
         facts = [f for f in facts if f.group in groups]
     if not facts:
         return None
-    if q.has(r"\b(?:can|could|am|will|do)\s+i\b|\bwith\s+[-\u2212\u2013+]?\s?\d|\bi\s+(?:have|got)\b"):
+    if q.has(r"\b(?:can|could|am|will|do)\s+i\b|\bwith\s+[-\u2212\u2013+]?\s?\d|\bi\s+(?:have|got)\b") or (
+            states_percentages(q.text) and (not q.yes_no or q.has(r"\b(?:i|my)\b"))):
         personal = _personal_eligibility(university, q, facts)
         if personal:
             return personal, facts
@@ -1059,6 +1123,24 @@ def follow_up(text: str, last_question: str) -> str:
     if _FOLLOW_UP_FILLER_RE.sub(" ", rest).strip():
         return text
     return f"{re.sub(r'  +', ' ', bare).strip().rstrip('?')} {text.strip().rstrip('?')}?"
+
+
+def carry_percentages(text: str, last_question: str) -> str:
+    """Keep the percentages of the question before this message.
+
+    "70% in Matric" after "What is your Matric percentage?" completes that question, and
+    "Can I apply for FAST BSCS?" after "I have 65% in FSc Part 1" uses the 65%. Percentages
+    are not saved in the profile, because it needs marks with their total.
+    """
+    given = describe_percentages(last_question)
+    if not given:
+        return text
+    named = any(p.search(text) for _name, p in UNIVERSITY_PATTERNS)
+    if states_percentages(text):
+        return text if named else f"{last_question} {text}"
+    if named and _topics(text) == ("eligibility",) and not _PERCENT_RE.search(text):
+        return f"{text.strip().rstrip('?.')} with {given}?"
+    return text
 
 
 # --- Entry point -----------------------------------------------------------------------------

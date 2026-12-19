@@ -84,6 +84,8 @@ The answer comes first, followed by short source links. Full quotations are in a
 
 The app compares your marks with the published minimums. Marks in the question are combined with saved marks. Percentages outside 0 to 100 are rejected, an entry-test score is never used as FSc marks, and a missing mark is asked for before any "Yes".
 
+You can give Matric, FSc or FSc Part-I as a percentage ("65% in FSc Part 1"). A percentage is used for the minimum-marks check and carried to the next question, but not saved in your profile. An aggregate needs the marks and total printed on your result; the app never assumes a total.
+
 ### Merit formulas
 
 | University | Programmes | Matric | FSc | Entry test |
@@ -117,7 +119,7 @@ Put the PDFs in `data/raw_pdfs/`, named `UNIVERSITY_Type_Year.pdf` (for example 
 .\.venv\Scripts\python.exe -m src.ingest
 ```
 
-The first run downloads the embedding model `BAAI/bge-small-en-v1.5`. Later runs need no internet. The new index replaces the old one only after every chunk is stored, so a failed run keeps the previous index and a repeated run adds no duplicates. An index built before 19 December 2026 does not contain the two newest text copies (`AU_Islamabad_Programmes.txt`, `AU_Web_Campus_Menu.txt`). The fact answers use them without the index; document search needs a new ingestion to find them.
+The first run downloads the embedding model `BAAI/bge-small-en-v1.5`. Later runs need no internet. The new index replaces the old one only after every chunk is stored, so a failed run keeps the previous index and a repeated run adds no duplicates. The index is not in Git, so build it once after cloning. With the 39 files above it has 272 chunks.
 
 ## Refresh the official sources
 
@@ -196,9 +198,9 @@ Remove-Item Env:ADMITGUIDE_LIVE_LLM
 
 | Check | Result |
 |---|---|
-| Offline tests | 747 passed, 5 skipped |
+| Offline tests | 759 passed, 5 skipped |
 | Evaluation suite, offline | 19 of 20 (rag-5 fails) |
-| Live smoke test, Groq | 3 of 3 passed, before the verified facts were added; not repeated since |
+| Live smoke test, Groq | 3 of 3 passed; the NET question gets a Groq summary, the other two need no LLM |
 
 The evaluation failure is rag-5, "the retrieved eligibility passage". The question names no university, programme or test. It asks for the fallback in that case and gets it, but the check expects a citation.
 

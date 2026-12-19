@@ -57,12 +57,11 @@ def _ask(question: str, profile: StudentProfile | None = None):
 
 
 @pytest.mark.parametrize("question, citation, must_contain, source", [
-    # Sensitive: exact document text, no model call at all.
+    # Covered by the verified facts (phase I8): no model call at all.
     ("What is the FAST-NUCES tuition fee per credit hour?", "[FAST_Fees_2026.pdf, Page 1]",
-     ("2026-27", "per credit hour", "BBA / BS Rs. 12,000"), "quotes"),
+     ("2026-27", "PKR 12,000 per credit hour"), "facts"),
     ("What are the eligibility criteria for the NUST Entry Test (NET)?",
-     "[NUST_Prospectus_2025.pdf, Page 2]",
-     ("ELIGIBILITY CRITERIA", "Minimum 60% aggregate marks"), "quotes"),
+     "[NUST_Web_Eligibility.txt, Page 1]", ("at least 60% in both Matric and FSc",), "facts"),
     # Not sensitive: the answer must be the model's own checked summary.
     ("How long does the NUST NET result remain valid, and can I take it more than once?",
      "[NUST_Prospectus_2025.pdf, Page 2]", ("admission cycle",), "summary"),
@@ -77,7 +76,7 @@ def test_execution_path_of_grounded_answers(question, citation, must_contain, so
     assert all(text in response.reply_markdown for text in must_contain)
     assert details.answer_source == agent.ANSWER_SOURCES[source]
     assert details.llm_answered is (source == "summary")
-    if source == "quotes":
+    if source == "facts":
         assert details.model_events == ()
     else:
         assert any(e.startswith(f"summary: {PROVIDER} ok") for e in details.model_events)

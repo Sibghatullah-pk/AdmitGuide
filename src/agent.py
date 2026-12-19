@@ -78,7 +78,16 @@ for _name, _value in {
     os.environ.setdefault(_name, _value)
 
 
-from src.answers import answer_from_facts, asks_for_rules, follow_up
+from src.answers import (
+    answer_from_facts,
+    asks_for_rules,
+    carry_percentages,
+    describe_percentages,
+    follow_up,
+    gives_part1_percentage,
+    invalid_percentage,
+    states_percentages,
+)
 from src.evidence import SOURCE_PASSAGE_RE as _SOURCE_PASSAGE_RE
 from src.evidence import direct_answer, is_sensitive_topic
 from src.facts import find_facts
@@ -465,6 +474,9 @@ _TEST_LABELS: tuple[tuple[str | None, str], ...] = (
     ("AU_CBT", r"AU[\s_-]*CBT(?:\s+test)?"),
     (None, r"entry[\s-]*test"),
 )
+# "87% (480/550)": the percentage only repeats the marks that follow it.
+_REPEATED_PERCENT_RE = re.compile(
+    rf"\d+(?:\.\d+)?\s*(?:%|percent(?:age)?\b)(?=\s*\(\s*{_SCORE})", re.IGNORECASE)
 _UNLABELLED_SCORE_RE = re.compile(rf"(?<![\w/.]){_SCORE}(?![\w/]|\.\d)", re.IGNORECASE)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 _FIRST_PERSON = re.compile(r"\b(?:i|i'm|im|i've|i'd|i'll|my|me|mine|myself)\b", re.IGNORECASE)
@@ -683,7 +695,7 @@ def _extract_profile_updates(
     ]
     statements = [s for s in fact_sentences if not _is_question_sentence(s)]
     personal_statements = [s for s in statements if _FIRST_PERSON.search(s)]
-    facts = "\n".join(fact_sentences)
+    facts = _REPEATED_PERCENT_RE.sub(" ", "\n".join(fact_sentences))
     correction = bool(_CORRECTION_CUE.search(text))
 
     def take(label: str, obtained_key: str, total_key: str,
@@ -702,6 +714,11 @@ def _extract_profile_updates(
         if take("FSc Part-1", "fsc_obtained", "fsc_total", obtained, total):
             payload["fsc_part1_only"] = True
         facts = _blank_spans(facts, [(s[2], s[3]) for s in part1_scores])
+    elif gives_part1_percentage(facts):
+        # A percentage is complete as it is; the eligibility answer uses it. It has no total,
+        # so no marks are saved, and a saved full FSc result is not turned into Part-1.
+        if existing.fsc_obtained is None:
+            payload["fsc_part1_only"] = True
     elif _PART1_MENTION_RE.search(facts):
         payload["fsc_part1_only"] = True
         issues.append(
@@ -951,8 +968,9 @@ def extract_profile_node(state: AgentState) -> AgentState:
     deterministic_request = (
         is_recommendation_request(text) or _is_aggregate_request(text.lower())
     )
+    # A model could save "80% in FSc" as 80 marks out of 1100.
     if (not updates and not issues and LLM is not None and not deterministic_request
-            and _has_personal_statement(text)):
+            and not states_percentages(text) and _has_personal_statement(text)):
         updates = _llm_profile_updates(existing, text)
 
     try:
@@ -1082,7 +1100,7 @@ def _percentage_reply(lowered: str, profile: StudentProfile) -> str | None:
         return None
     # "55 percent in FSc" states a value, and "What FSc percentage does NUST need?" asks
     # for the rule; neither asks for the student's own percentage.
-    if re.search(r"\d\s*percent\b", lowered) or (
+    if re.search(r"\d\s*(?:%|percent)", lowered) or (
             _mentioned_university(lowered) and not re.search(r"\b(?:my|calculate|saved)\b", lowered)):
         return None
     targets = []
@@ -1173,8 +1191,11 @@ def _aggregate_reply(text: str, profile: StudentProfile) -> tuple[str, list[str]
     if profile.entry_test_obtained is None or profile.entry_test_total is None:
         missing.append(f"{test_name} score with total")
     if missing:
+        given = describe_percentages(text)
+        note = (f" You gave {given}; the calculation uses the marks and total printed on your "
+                "result." if given else "")
         return (f"To calculate your {university} aggregate I still need: {', '.join(missing)}."
-                f"{inferred}", [])
+                f"{note}{inferred}", [])
     try:
         wanted = _wanted_formula(university, text, profile)
         options = (wanted,) if wanted else formula_options(university)
@@ -1225,9 +1246,22 @@ def _deterministic_reply(
     memory = _memory_reply(text, profile)
     if memory:
         return memory, "profile", []
-    if updates and not _is_question(text) and not is_recommendation_request(text):
+    if (updates and not _is_question(text) and not is_recommendation_request(text)
+            and not states_percentages(text, updates)):
         return f"Thanks, I saved your details:\n{_profile_summary(profile)}", "profile", []
     return None
+
+
+def _percentages_reply(text: str, profile: StudentProfile, updates: list[str]) -> str:
+    """Reply to "I have 65% in FSc Part 1 and 70% in Matric", which names no university."""
+    invalid = invalid_percentage(text)
+    if invalid:
+        return invalid
+    saved = [name for name in updates if name != "fsc_part1_only"]
+    return ((f"Thanks, I saved your details:\n{_profile_summary(profile)}\n\n" if saved else "")
+            + f"You gave {describe_percentages(text)}. Which university should I check this "
+            "against: NUST, FAST, COMSATS or Air University?\n\nTo calculate an aggregate, I "
+            "need the marks and total printed on your result.")
 
 
 def router_agent_node(state: AgentState) -> AgentState:
@@ -1239,7 +1273,7 @@ def _route(state: AgentState) -> AgentState:
     """Deterministic intents, then verified facts, then recommendations, model or search."""
     messages = state.get("messages", [])
     last_question = state.get("last_question", "")
-    text = follow_up(_latest_human_text(messages), last_question)
+    text = carry_percentages(follow_up(_latest_human_text(messages), last_question), last_question)
     lowered = text.lower()
     profile = state.get("student_profile") or StudentProfile()
 
@@ -1269,6 +1303,10 @@ def _route(state: AgentState) -> AgentState:
                     "answer_source": "facts", "latest_citations": list(answer.citations),
                     "latest_evidence": [list(pair) for pair in answer.evidence],
                     "advisory": answer.advisory, "last_question": text}
+        if states_percentages(text) and not _mentioned_university(lowered):
+            content = _percentages_reply(text, profile, state.get("profile_updates", []))
+            return {"messages": [AIMessage(content=content)], "reply_kind": "deterministic",
+                    "answer_source": "profile", "last_question": text}
     if is_recommendation_request(text):
         return {"reply_kind": "recommend"}
     if _is_explicit_prospectus_question(text):

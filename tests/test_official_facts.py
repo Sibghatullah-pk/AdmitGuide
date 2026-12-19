@@ -433,3 +433,77 @@ def test_an_uncovered_campus_is_named_first_and_other_figures_are_reference(ques
     first, second = _both(question).split("\n\n")[:2]
     assert first == gap
     assert second.startswith(f"For reference only: {reference}")
+
+
+# --- Phase I9: FSc Part-I percentages --------------------------------------------------------
+
+@pytest.mark.parametrize("message, given, part1", [
+    ("I have 65% in FSc Part 1 and 70% in Matric.", "65% in FSc Part-I and 70% in Matric", True),
+    ("My FSc Part-I percentage is 75%.", "75% in FSc Part-I", True),
+    ("I got 72.5 percent in part one", "72.5% in FSc Part-I", True),
+    ("I have 80% in FSc and 70% in Matric.", "80% in FSc and 70% in Matric", False),
+])
+def test_stated_percentages_are_read_and_never_saved_as_marks(message, given, part1):
+    response, _details = _turn(message)
+    assert f"You gave {given}. Which university" in response.reply_markdown
+    assert "could not read" not in response.reply_markdown
+    # No examination total is invented, so no marks are saved.
+    assert response.updated_profile == StudentProfile(fsc_part1_only=part1)
+
+
+def test_part1_percentage_is_checked_against_the_published_minimum():
+    question = "Can I apply for FAST BSCS with 65% in FSc Part-I?"
+    text = _turn(question)[0].reply_markdown
+    assert text.startswith("65% in FSc Part-I meets FAST's FSc minimum for BS computing programmes")
+    assert "What is your Matric percentage?" in text
+    assert "your final FSc result must meet the minimum too" in text
+    low = _turn("Can I apply to NUST with 55% in FSc Part 1 and 70% in Matric?")[0].reply_markdown
+    assert low.startswith("No, 55% in FSc Part-I is below NUST's minimum")
+    invalid = _turn("Can I apply for FAST BSCS with 165% in FSc Part-I?")[0].reply_markdown
+    assert invalid.startswith("165% is not a valid FSc percentage.")
+
+
+def test_part1_answer_says_when_the_university_publishes_no_part1_rule():
+    text = _answer("Can I apply for COMSATS BSCS with 65% in FSc Part-I?")
+    assert "COMSATS's documents do not say that Part-I marks are accepted" in text
+    assert "do not say" not in _answer("Can I apply for FAST BSCS with 65% in FSc Part-I?")
+
+
+def test_percentages_carry_over_to_the_next_question():
+    thread = f"i9-{uuid4().hex}"
+    _turn("Can I apply for FAST BSCS with 65% in FSc Part-I?", thread=thread)
+    completed = _turn("70% in Matric", thread=thread)[0].reply_markdown
+    assert completed.startswith("Yes, 65% in FSc Part-I and 70% in Matric meet FAST's minimum")
+    nust = _turn("Can I apply for NUST BSCS?", thread=thread)[0].reply_markdown
+    assert nust.startswith("Yes, 65% in FSc Part-I and 70% in Matric meet NUST's minimum")
+
+
+@pytest.mark.parametrize("message", [
+    "My FSc Part-1 is 480/550 (87%).", "My FSc Part-I percentage is 87% (480/550).",
+])
+def test_part1_marks_with_a_total_are_still_saved(message):
+    response, _details = _turn(message)
+    assert response.updated_profile == StudentProfile(
+        fsc_obtained=480, fsc_total=550, fsc_part1_only=True)
+    assert response.reply_markdown.startswith("Thanks, I saved your details")
+    assert "You gave" not in response.reply_markdown
+
+
+def test_part1_percentage_does_not_relabel_saved_marks_or_replace_them_in_an_aggregate():
+    full = StudentProfile(fsc_obtained=990)
+    response, _details = _turn("Can I apply for FAST BSCS with 65% in FSc Part-I?", full)
+    assert response.updated_profile == full
+    response, _details = _turn("I have 65% in FSc Part 1, Matric 990/1100, NET 150/200. "
+                               "Calculate my NUST aggregate.")
+    assert "still need: FSc Part-1 marks with total. You gave 65% in FSc Part-I" in response.reply_markdown
+    assert response.updated_profile.fsc_obtained is None
+
+
+def test_part1_marks_with_only_the_default_total_are_not_turned_into_a_percentage():
+    from src.answers import _profile_marks
+    assert _profile_marks(StudentProfile(fsc_obtained=480, fsc_part1_only=True)) == (None, None)
+
+
+def test_a_percentage_in_a_rule_question_is_not_the_students_mark():
+    assert _answer("Does NUST require 60% in FSc?").startswith("NUST asks for")
+    assert _answer("Does FAST accept FSc part 1 marks?").startswith("Yes. FAST accepts")
